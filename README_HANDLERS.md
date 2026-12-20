@@ -1,36 +1,13 @@
-# Sprint 2 — Telegram Handler Registry
+# Telegram handler registration
 
-## Delivered file
+The production bot calls `register_handlers(app, globals())` from `bot.py`.
+The registrations live in `handlers.py`. The callback namespace keeps the
+registry independent of the bot's startup, so it does not import the bot,
+start polling, or open a database connection.
 
-- `handlers.py`
-
-## Purpose
-
-This file extracts all `app.add_handler(...)` registrations from the current
-monolithic `bot.py`.
-
-It uses a migration-safe namespace bridge:
-
-```python
-register_handlers(app, globals())
-```
-
-This avoids circular imports while the command functions are still being moved
-out of `bot.py`.
-
-## Important
-
-Uploading this file alone does not change the running bot. The next delivery
-will replace the handler-registration block in `bot.py` with:
-
-```python
-from handlers import register_handlers
-
-register_handlers(app, globals())
-```
-
-Do not manually delete the existing registrations yet.
-
-## Commit message
-
-`Sprint 2: add centralized Telegram handler registry`
+The order of registrations and the handler groups matter: they determine
+which callback sees an update first. Keep the activity log and access checks
+ahead of the menus and feature handlers. Keep older command aliases behind
+the main navigation for compatibility. Register new commands here or in the
+feature registrar called here, rather than adding a second startup registry
+to `bot.py`.
