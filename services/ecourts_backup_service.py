@@ -1407,18 +1407,33 @@ def _scheduled_backup_runs(limit: int) -> list[dict[str, Any]]:
             cur.execute("SET LOCAL statement_timeout = '2s'")
             # Manual commands supply a Telegram actor ID; the scheduler does not.
             cur.execute("""
-                SELECT status, started_at, finished_at, (
+                WITH recent AS (
+                    SELECT id, status, started_at, finished_at,
+                           district_count, high_court_count, matched_count, conflict_count
+                    FROM ecourts_backup_sync_runs
+                    WHERE triggered_by IS NULL
+                    ORDER BY id DESC
+                    LIMIT %s
+                )
+                SELECT recent.status, recent.started_at, recent.finished_at, (
                     SELECT finished_at
                     FROM ecourts_backup_sync_runs
                     WHERE triggered_by IS NULL AND status = 'SUCCESS'
                           AND finished_at IS NOT NULL
                     ORDER BY id DESC
                     LIMIT 1
-                ), district_count, high_court_count, matched_count, conflict_count
-                FROM ecourts_backup_sync_runs
-                WHERE triggered_by IS NULL
-                ORDER BY id DESC
-                LIMIT %s
+                ), recent.district_count, recent.high_court_count,
+                   recent.matched_count, recent.conflict_count,
+                   changes.changed_cases, changes.next_hearing_date_changes
+                FROM recent
+                LEFT JOIN LATERAL (
+                    SELECT COUNT(DISTINCT cino) AS changed_cases,
+                           COUNT(*) FILTER (WHERE field_name = 'next_hearing_date')
+                               AS next_hearing_date_changes
+                    FROM ecourts_case_changes
+                    WHERE sync_run_id = recent.id AND field_name <> 'updated'
+                ) AS changes ON recent.status = 'SUCCESS'
+                ORDER BY recent.id DESC
             """, (limit,))
             rows = cur.fetchall()
     except psycopg2.errors.UndefinedTable:
@@ -1429,6 +1444,7 @@ def _scheduled_backup_runs(limit: int) -> list[dict[str, Any]]:
     columns = (
         "status", "started_at", "finished_at", "last_success_at",
         "district_count", "high_court_count", "matched_count", "conflict_count",
+        "changed_cases", "next_hearing_date_changes",
     )
     return [dict(zip(columns, row)) for row in rows]
 

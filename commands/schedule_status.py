@@ -120,6 +120,8 @@ def _sync_result_lines(run):
         lines.extend([
             f"Backup records: {run['district_count']:,} District Court · {run['high_court_count']:,} High Court",
             f"Reconciliation: {run['matched_count']:,} matched · {run['conflict_count']:,} conflicts",
+            f"Recorded changes: {run['changed_cases']:,} cases · "
+            f"{run['next_hearing_date_changes']:,} next hearing date changes",
         ])
     return lines
 
