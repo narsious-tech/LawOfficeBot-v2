@@ -1,11 +1,12 @@
 import unittest
 from datetime import datetime, time, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from telegram.ext import JobQueue
 
 from commands import schedule_status
+from services import ecourts_backup_service as ecourts
 from services.access_policy import required_level_for_command
 
 
@@ -27,12 +28,17 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(name="email_monitor", removed=False, next_t=None),
             SimpleNamespace(name="obsolete_job", removed=True),
         ]
-        with patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level="admin")):
+        completed = datetime(2026, 12, 20, 4, 38, tzinfo=timezone.utc)
+        run = {"status": "SUCCESS", "started_at": completed, "finished_at": completed, "last_success_at": completed}
+        with (
+            patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level="admin")),
+            patch.object(schedule_status, "latest_scheduled_backup_run", return_value=run),
+        ):
             await schedule_status.schedule_status(update, SimpleNamespace(job_queue=queue))
         text = message.reply_text.call_args.args[0]
         self.assertIn("eCourts Drive sync (next day) — 21 Dec, 10:05 AM", text)
         self.assertIn("Email monitor — No next time available", text)
-        self.assertIn("not run results", text)
+        self.assertIn("Successful · 20 Dec 2026, 10:08 AM IST", text)
         self.assertNotIn("Obsolete job", text)
         self.assertEqual(len(queue.mock_calls), 1)
 
@@ -46,9 +52,13 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
                     effective_user=SimpleNamespace(id=100),
                     effective_message=message,
                 )
-                with patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level=role)):
+                with (
+                    patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level=role)),
+                    patch.object(schedule_status, "latest_scheduled_backup_run") as history,
+                ):
                     await schedule_status.schedule_status(update, SimpleNamespace(job_queue=queue))
                 queue.jobs.assert_not_called()
+                history.assert_not_called()
                 self.assertIn("administrator", message.reply_text.call_args.args[0])
 
     def test_scheduler_not_started_does_not_crash(self):
@@ -82,3 +92,59 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
 
     def test_admin_gate_applies_to_the_typed_command(self):
         self.assertEqual(required_level_for_command("/schedule"), "admin")
+
+    def test_failed_attempt_keeps_the_last_success_visible(self):
+        finished = datetime(2026, 12, 21, 4, 38, tzinfo=timezone.utc)
+        success = datetime(2026, 12, 20, 4, 39, tzinfo=timezone.utc)
+        lines = schedule_status._sync_status_lines({
+            "status": "FAILED", "finished_at": finished, "last_success_at": success,
+        })
+        self.assertIn("Failed · 21 Dec 2026, 10:08 AM IST", lines)
+        self.assertIn("Last successful import: 20 Dec 2026, 10:09 AM IST", lines)
+
+    async def test_database_failure_keeps_upcoming_times_visible(self):
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(type="private"),
+            effective_user=SimpleNamespace(id=100),
+            effective_message=message,
+        )
+        job = SimpleNamespace(
+            name="morning_dashboard_1005am", removed=False,
+            next_t=datetime(2026, 12, 21, 4, 35, tzinfo=timezone.utc),
+        )
+        with (
+            patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level="admin")),
+            patch.object(schedule_status, "latest_scheduled_backup_run", side_effect=RuntimeError("internal detail")),
+            self.assertLogs("commands.schedule_status", level="WARNING"),
+        ):
+            await schedule_status.schedule_status(update, SimpleNamespace(job_queue=SimpleNamespace(jobs=lambda: [job])))
+        text = message.reply_text.call_args.args[0]
+        self.assertIn("history unavailable", text)
+        self.assertIn("Morning Dashboard — 21 Dec, 10:05 AM", text)
+        self.assertNotIn("internal detail", text)
+
+
+class ScheduledBackupRunTests(unittest.TestCase):
+    def test_reader_uses_a_read_only_session_and_excludes_manual_runs(self):
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.fetchone.return_value = ("FAILED", "start", "end", "previous")
+        with patch.object(ecourts, "_conn", return_value=conn):
+            run = ecourts.latest_scheduled_backup_run()
+        self.assertEqual(run["last_success_at"], "previous")
+        self.assertEqual(run["status"], "FAILED")
+        conn.set_session.assert_called_once_with(readonly=True)
+        queries = [call.args[0] for call in cur.execute.call_args_list]
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(queries[1].count("triggered_by IS NULL"), 2)
+        conn.commit.assert_not_called()
+        conn.close.assert_called_once()
+
+    def test_reader_handles_absent_history_table_without_creating_it(self):
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.execute.side_effect = [None, ecourts.psycopg2.errors.UndefinedTable()]
+        with patch.object(ecourts, "_conn", return_value=conn):
+            self.assertIsNone(ecourts.latest_scheduled_backup_run())
+        conn.close.assert_called_once()

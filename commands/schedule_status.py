@@ -1,6 +1,7 @@
 """Read-only view of the bot's registered jobs and upcoming scheduler times."""
 
 import asyncio
+import logging
 import re
 from datetime import timezone
 from zoneinfo import ZoneInfo
@@ -8,6 +9,9 @@ from zoneinfo import ZoneInfo
 from telegram.constants import ChatType
 
 from services.access_policy import resolve_identity
+from services.ecourts_backup_service import latest_scheduled_backup_run
+
+logger = logging.getLogger(__name__)
 
 IST = ZoneInfo("Asia/Kolkata")
 KEY_JOBS = {
@@ -34,10 +38,10 @@ def _snapshot(job):
     return job.name, next_run
 
 
-def _render_schedule(jobs):
+def _render_schedule(jobs, *, sync_lines=()):
     rows = [_snapshot(job) for job in jobs if not job.removed]
     if not rows:
-        return ["No scheduled jobs are registered in the running bot."]
+        return ["\n".join(["No scheduled jobs are registered in the running bot.", "", *sync_lines]).rstrip()]
 
     def order(row):
         name, next_run = row
@@ -48,7 +52,10 @@ def _render_schedule(jobs):
             name,
         )
 
-    lines = [f"📅 Scheduled jobs · {len(rows)} registered", "Next scheduled times (IST)", ""]
+    lines = [f"📅 Scheduled jobs · {len(rows)} registered", ""]
+    if sync_lines:
+        lines.extend([*sync_lines, ""])
+    lines.extend(["Next scheduled times (IST)", ""])
     for name, next_run in sorted(rows, key=order):
         if next_run is None:
             when = "No next time available"
@@ -57,7 +64,7 @@ def _render_schedule(jobs):
         lines.append(f"• {_job_label(name)} — {when}")
     lines.extend([
         "",
-        "These are scheduled times, not run results. Some jobs skip days or require a feature to be enabled.",
+        "The upcoming times do not indicate completed runs. Some jobs skip days or require a feature to be enabled.",
     ])
 
     messages = []
@@ -69,6 +76,33 @@ def _render_schedule(jobs):
         page += line + "\n"
     messages.append(page.rstrip())
     return messages
+
+
+def _run_time(value):
+    if value is None:
+        return "time unavailable"
+    return value.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
+
+
+def _sync_status_lines(run):
+    title = "eCourts Drive import · latest scheduled attempt"
+    if run is None:
+        return [title, "No scheduled attempt recorded."]
+
+    status = run["status"]
+    if status == "SUCCESS":
+        result = f"Successful · {_run_time(run['finished_at'])}"
+    elif status == "FAILED":
+        result = f"Failed · {_run_time(run['finished_at'])}"
+    elif status == "RUNNING":
+        result = f"Started {_run_time(run['started_at'])} · no finish recorded"
+    else:
+        result = "Result unavailable."
+
+    lines = [title, result]
+    if status != "SUCCESS" and run["last_success_at"] is not None:
+        lines.append(f"Last successful import: {_run_time(run['last_success_at'])}")
+    return lines
 
 
 async def schedule_status(update, context):
@@ -90,5 +124,11 @@ async def schedule_status(update, context):
     if queue is None:
         await message.reply_text("The job queue is unavailable in the running bot.")
         return
-    for text in _render_schedule(queue.jobs()):
+    try:
+        run = await asyncio.to_thread(latest_scheduled_backup_run)
+        sync_lines = _sync_status_lines(run)
+    except Exception:
+        logger.warning("Could not read eCourts Drive sync history")
+        sync_lines = ["eCourts Drive import · history unavailable"]
+    for text in _render_schedule(queue.jobs(), sync_lines=sync_lines):
         await message.reply_text(text)
