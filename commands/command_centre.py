@@ -7,17 +7,18 @@ handler as a second line of defence.
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
-import os
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Iterable
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType, ParseMode
 from telegram.error import BadRequest
-from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes
+from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes
+
+from services.access_policy import ROLE_RANK, required_level_for_command, resolve_identity
 
 logger = logging.getLogger(__name__)
 
@@ -37,12 +38,12 @@ CATEGORIES = {
     "court": ("⚖️", "Court Operations"),
     "cases": ("📂", "Cases & Clients"),
     "work": ("✅", "Tasks & Works"),
-    "documents": ("📄", "Documents & Drive"),
+    "documents": ("📁", "Files & Drive"),
     "staff": ("👥", "Staff & Attendance"),
     "accounts": ("💰", "Accounts"),
     "communications": ("💬", "Communications"),
     "ai": ("🧠", "Ajay AI"),
-    "admin": ("⚙️", "Admin & System"),
+    "admin": ("⚙️", "Maintenance"),
 }
 
 
@@ -60,6 +61,9 @@ ITEMS = (
 
     MenuItem("ejagriti", "🏛 e-Jagriti Desk", "ejagriti", "Consumer commission case verification and orders.", "court", "admin"),
     MenuItem("ejagritireview", "🛡 e-Jagriti Review", "ejagritireview", "Review verified consumer-case date changes.", "court", "admin"),
+
+    MenuItem("heavydates", "📊 Heavy Hearing Dates", "heavydates", "Forecast busy court dates.", "court"),
+    MenuItem("judgeleave", "📄 Record Judge Leave", "judgeleave", "In the private bot chat, enter the court date and attach the original PDF. Available to Ajay, Priya, Preet and Isha.", "court", direct=False, usage="/judgeleave DD-MM-YYYY"),
 
     # Cases and clients
     MenuItem("findcase", "🔎 Find Case", "findcase", "Search by case, party or client.", "cases", direct=False, usage="/findcase CASE_OR_PARTY"),
@@ -119,57 +123,28 @@ ITEMS = (
     MenuItem("aihome", "🧠 Ajay AI", "ai", "Private legal intelligence workspace.", "ai", "admin"),
 
     # Admin/system
-    MenuItem("commands", "📚 Command Directory", "commands", "Search every registered command.", "admin"),
-    MenuItem("officestatus", "🏢 Office Status", "officestatus", "Operational status overview.", "admin", "supervisor"),
-    MenuItem("sync", "🔄 Sync Cases", "synccases", "Synchronize Advocate Diaries cases.", "admin", "admin"),
-    MenuItem("mobilesync", "🔄 Mobile-Aware Sync", "synccasesv3", "Synchronize Advocate Diaries client links and mobile data.", "admin", "admin"),
-    MenuItem("emailtest", "🧪 Test Email Alerts", "testemailalerts", "Run the email monitor now.", "admin", "admin"),
+    MenuItem("officestatus", "🏢 Office Status", "officestatus", "Operational status overview.", "staff", "supervisor"),
+    MenuItem("mobilesync", "🔄 Advocate Diaries Sync", "synccasesv3", "Synchronize Advocate Diaries cases and client contact data.", "admin", "admin", direct=False),
+    MenuItem("emailtest", "🧪 Test Email Alerts", "testemailalerts", "Run the email monitor now.", "admin", "admin", direct=False),
+    MenuItem("testwa", "🧪 Test WhatsApp", "testwhatsapp", "Submits a real test message to the number provided.", "admin", "admin", direct=False, usage="/testwhatsapp PHONE"),
+    MenuItem("repairwork", "🔧 Repair Work Links", "repairworklinks", "Inspect guidance for repairing Advocate Diaries work links.", "admin", "admin", direct=False),
+    MenuItem("ecinspect", "🔎 Inspect eCourts Case", "ecourtsinspect", "Inspect a case from the eCourts desk.", "admin", "admin", direct=False, usage="/ecourtsinspect CNR"),
     MenuItem("activityfeed", "🔔 Staff Activity Feed", "activityfeed", "Every retained staff interaction with the bot.", "admin", "admin"),
     MenuItem("activitystatus", "🛡 Activity Feed Status", "activitystatus", "Check private staff-monitoring delivery health.", "admin", "admin"),
-    MenuItem("chatid", "🪪 My Telegram ID", "mychatid", "Show chat and user identifiers.", "admin"),
+    MenuItem("chatid", "🪪 My Telegram ID", "mychatid", "Show chat and user identifiers.", "staff"),
 )
 
 ITEM_BY_KEY = {item.key: item for item in ITEMS}
 
 
-def _configured_admin_ids() -> set[int]:
-    values = (
-        os.getenv("ADMIN_USER_ID", ""),
-        os.getenv("AI_ADMIN_USER_IDS", ""),
-        os.getenv("ADMIN_CHAT_ID", ""),
-    )
-    result: set[int] = set()
-    for value in values:
-        for token in str(value).split(","):
-            token = token.strip()
-            if token.lstrip("-").isdigit():
-                result.add(int(token))
-    return result
-
-
 def _user_level(user_id: int | None) -> tuple[str, str]:
-    if user_id is not None and int(user_id) in _configured_admin_ids():
-        return "admin", "Administrator"
-    if user_id is None:
-        return "staff", "Staff"
-    try:
-        from services.role_intelligence_service import staff_profile
-
-        profile = staff_profile(int(user_id))
-        role = str(profile.get("role") or "staff").strip().lower()
-        name = str(profile.get("staff_name") or "Staff")
-        if role in {"admin", "owner", "principal"}:
-            return "admin", name
-        if role in {"supervisor", "manager", "senior"} or name.strip().lower() == "priya":
-            return "supervisor", name
-        return "staff", name
-    except Exception:
-        return "staff", "Staff"
+    identity = resolve_identity(user_id)
+    return identity.level, identity.name
 
 
 def _allowed(item: MenuItem, level: str) -> bool:
-    rank = {"staff": 0, "supervisor": 1, "admin": 2}
-    return rank.get(level, 0) >= rank.get(item.audience, 0)
+    rank = ROLE_RANK.get(level, -1)
+    return rank >= max(ROLE_RANK[item.audience], ROLE_RANK[required_level_for_command(item.command)])
 
 
 def _visible_items(level: str, category: str | None = None) -> list[MenuItem]:
@@ -179,11 +154,14 @@ def _visible_items(level: str, category: str | None = None) -> list[MenuItem]:
     ]
 
 
-def _home_keyboard(level: str) -> InlineKeyboardMarkup:
+DAILY_CATEGORIES = ("court", "cases", "work", "documents", "staff")
+
+
+def _home_keyboard(level: str, *, more: bool = False) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     visible_categories = [
         key for key in CATEGORIES
-        if _visible_items(level, key)
+        if _visible_items(level, key) and ((key not in DAILY_CATEGORIES) == more)
     ]
     for index in range(0, len(visible_categories), 2):
         row = []
@@ -191,6 +169,10 @@ def _home_keyboard(level: str) -> InlineKeyboardMarkup:
             icon, label = CATEGORIES[key]
             row.append(InlineKeyboardButton(f"{icon} {label}", callback_data=f"cc:c:{key}"))
         rows.append(row)
+    if more:
+        rows.append([InlineKeyboardButton("⬅️ Main Menu", callback_data="cc:home")])
+    elif any(_visible_items(level, key) for key in CATEGORIES if key not in DAILY_CATEGORIES):
+        rows.append([InlineKeyboardButton("More", callback_data="cc:more")])
     rows.append([
         InlineKeyboardButton("🔎 Find Command", callback_data="cc:search"),
         InlineKeyboardButton("❌ Close", callback_data="cc:close"),
@@ -211,15 +193,13 @@ def _category_keyboard(level: str, category: str) -> InlineKeyboardMarkup:
 
 
 def _home_text(level: str, name: str) -> str:
-    count = len(_visible_items(level))
+    if level == "unlinked":
+        return "🏛 <b>LAW OFFICE</b>\n\nAsk the office administrator to link your staff account."
     role = {"admin": "Administrator", "supervisor": "Supervisor", "staff": "Staff"}[level]
     return (
-        "🏛 <b>LAW OFFICE OS CONTROL CENTRE</b>\n"
-        "<i>Sprint 26 · Unified Command System</i>\n\n"
-        f"👤 {html.escape(name)} · <b>{role}</b>\n"
-        f"🧩 {count} authorised actions available\n\n"
-        "Choose a module below. Sensitive modules are automatically hidden "
-        "unless your account is authorised."
+        "🏛 <b>LAW OFFICE</b>\n\n"
+        f"👤 {html.escape(name)} · <b>{role}</b>\n\n"
+        "Choose an office module."
     )
 
 
@@ -228,26 +208,25 @@ async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not update.effective_message:
         return
     try:
-        level, name = _user_level(update.effective_user.id if update.effective_user else None)
+        level, name = await asyncio.to_thread(_user_level, update.effective_user.id if update.effective_user else None)
         await update.effective_message.reply_text(
             _home_text(level, name),
             parse_mode=ParseMode.HTML,
-            reply_markup=_home_keyboard(level),
+            reply_markup=_home_keyboard(level) if level != "unlinked" else None,
         )
     except Exception:
         logger.exception("Unified command centre failed to open")
         await update.effective_message.reply_text(
-            "⚠️ The unified menu could not be opened safely.\n"
-            "The earlier Office OS remains available through /office."
+            "⚠️ The office menu could not be opened. Try /menu again."
         )
 
 
 async def command_directory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_message:
         return
-    level, _ = _user_level(update.effective_user.id if update.effective_user else None)
+    level, _ = await asyncio.to_thread(_user_level, update.effective_user.id if update.effective_user else None)
     query = " ".join(context.args or []).strip().lower()
-    items = _visible_items(level)
+    items = [item for key in CATEGORIES if key != "admin" for item in _visible_items(level, key)]
     if query:
         items = [
             item for item in items
@@ -257,7 +236,7 @@ async def command_directory(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         ]
     if not items:
         await update.effective_message.reply_text(
-            f"No authorised command matched “{query}”.\n\n"
+            f"No authorised command matched “{html.escape(query)}”.\n\n"
             "Use /commands without a search term or open /menu."
         )
         return
@@ -306,7 +285,6 @@ async def _invoke_registered_command(
     for group in sorted(context.application.handlers):
         for handler in context.application.handlers[group]:
             if isinstance(handler, CommandHandler) and command in handler.commands:
-                context.args = []
                 command_update = SimpleNamespace(
                     effective_message=update.effective_message,
                     message=update.effective_message,
@@ -314,7 +292,12 @@ async def _invoke_registered_command(
                     effective_chat=update.effective_chat,
                     callback_query=None,
                 )
-                await handler.callback(command_update, context)
+                original_args = context.args
+                try:
+                    context.args = []
+                    await handler.callback(command_update, context)
+                finally:
+                    context.args = original_args
                 return True
     return False
 
@@ -327,10 +310,13 @@ async def command_centre_callback(update: Update, context: ContextTypes.DEFAULT_
     parts = (query.data or "").split(":")
     action = parts[1] if len(parts) > 1 else "home"
     user_id = update.effective_user.id if update.effective_user else None
-    level, name = _user_level(user_id)
+    level, name = await asyncio.to_thread(_user_level, user_id)
 
     if action == "close":
         await _edit_or_reply(query, "✅ Command Centre closed.\n\nOpen it anytime with /menu.")
+        return
+    if action == "more":
+        await _edit_or_reply(query, "More office modules", _home_keyboard(level, more=True))
         return
     if action == "home":
         await _edit_or_reply(query, _home_text(level, name), _home_keyboard(level))
@@ -350,7 +336,10 @@ async def command_centre_callback(update: Update, context: ContextTypes.DEFAULT_
     if action == "c" and len(parts) > 2:
         category = parts[2]
         if category not in CATEGORIES or not _visible_items(level, category):
-            await query.answer("This module is not available for your account.", show_alert=True)
+            await query.message.reply_text("This module is not available for your account.")
+            return
+        if category == "admin" and update.effective_chat.type != ChatType.PRIVATE:
+            await query.message.reply_text("Open /admin in your private bot chat.")
             return
         icon, label = CATEGORIES[category]
         await _edit_or_reply(
@@ -364,9 +353,12 @@ async def command_centre_callback(update: Update, context: ContextTypes.DEFAULT_
 
     item = ITEM_BY_KEY.get(parts[2])
     if not item or not _allowed(item, level):
-        await query.answer("You are not authorised for this action.", show_alert=True)
+        await query.message.reply_text("You are not authorised for this action.")
         return
 
+    if item.category == "admin" and update.effective_chat.type != ChatType.PRIVATE:
+        await query.message.reply_text("Open /admin in your private bot chat.")
+        return
     if not item.direct:
         usage = item.usage or f"/{item.command}"
         await _edit_or_reply(
@@ -389,13 +381,27 @@ async def command_centre_callback(update: Update, context: ContextTypes.DEFAULT_
         )
 
 
+async def main_menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await menu_command(update, context)
+    # Earlier menu aliases also have legacy handlers in subsequent groups.
+    raise ApplicationHandlerStop
+
+
+async def maintenance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    del context
+    level, _ = await asyncio.to_thread(_user_level, update.effective_user.id if update.effective_user else None)
+    if level != "admin" or update.effective_chat.type != ChatType.PRIVATE:
+        await update.effective_message.reply_text("Maintenance is available to the administrator in the private bot chat.")
+        return
+    await update.effective_message.reply_text(
+        "⚙️ <b>MAINTENANCE</b>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=_category_keyboard(level, "admin"),
+    )
+
+
 def register_command_centre(app) -> None:
-    # Registered early so the modern /commands directory supersedes the legacy
-    # static text handler without removing any legacy command.
-    # Use individual handlers for compatibility with every PTB 21.x command
-    # normalization path and to make handler registration visible in logs.
-    app.add_handler(CommandHandler("menu", menu_command), group=-20)
-    app.add_handler(CommandHandler("command", menu_command), group=-20)
-    app.add_handler(CommandHandler("commands", command_directory), group=-20)
-    app.add_handler(CommandHandler("help", command_directory), group=-20)
+    app.add_handler(CommandHandler(["start", "home", "office", "menu", "command"], main_menu_command), group=-20)
+    app.add_handler(CommandHandler(["commands", "help"], command_directory), group=-20)
+    app.add_handler(CommandHandler("admin", maintenance_command), group=-20)
     app.add_handler(CallbackQueryHandler(command_centre_callback, pattern=r"^cc:"), group=-20)

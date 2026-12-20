@@ -168,14 +168,12 @@ async def los_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         finally:
             context.args = original_args
     elif action == "todayhearings":
-        from bot import todayhearings
-        await todayhearings(update, context)
+        await query.message.reply_text("Open today's hearings with /todayhearings.")
     elif action == "livehearings":
         from commands.live_hearings import livehearings
         await livehearings(update, context)
     elif action == "pending":
-        from bot import pendingcases
-        await pendingcases(update, context)
+        await query.message.reply_text("Open pending next dates with /pendingcases.")
     elif action == "mydashboard":
         from commands.role_intelligence import mydashboard
         await mydashboard(update, context)
