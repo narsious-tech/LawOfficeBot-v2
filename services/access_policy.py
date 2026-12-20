@@ -33,7 +33,7 @@ SUPERVISOR_COMMANDS = {
 }
 
 ADMIN_COMMANDS = {
-    "admin", "repairworklinks",
+    "admin", "schedule", "repairworklinks",
     "synccases", "synccasesv2", "synccasesv3", "synctimeline", "repairmobiles",
     "syncattendancetoday", "linkedstaff", "delinkstaff", "approveattendance",
     "ai", "aicost", "loanledger", "deleteledger", "whatsappstatus",
