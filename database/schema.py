@@ -1,9 +1,4 @@
-"""Idempotent database bootstrap for Law Office Bot v2.
-
-The SQL in this module was extracted from the original 4,000-line bot.py.
-Running it repeatedly is safe because the original CREATE/ALTER statements are
-idempotent.
-"""
+"""Core database setup shared by bot startup and standalone initialization."""
 
 from __future__ import annotations
 
@@ -17,14 +12,9 @@ from config import DATABASE_URL
 logger = logging.getLogger(__name__)
 
 
-def initialize_database() -> None:
-    """Create/upgrade required tables, indexes, office records and staff seeds."""
+def apply_database_schema(conn) -> None:
+    """Apply the core schema using a caller-owned connection."""
     logger.info("Starting database initialization")
-    conn = psycopg2.connect(
-        DATABASE_URL,
-        connect_timeout=15,
-        application_name="law-office-bot-v2-schema",
-    )
     cur = conn.cursor()
 
     try:
@@ -557,4 +547,16 @@ def initialize_database() -> None:
         raise
     finally:
         cur.close()
+
+
+def initialize_database() -> None:
+    """Create or upgrade the core schema using a dedicated connection."""
+    conn = psycopg2.connect(
+        DATABASE_URL,
+        connect_timeout=15,
+        application_name="law-office-bot-v2-schema",
+    )
+    try:
+        apply_database_schema(conn)
+    finally:
         conn.close()
