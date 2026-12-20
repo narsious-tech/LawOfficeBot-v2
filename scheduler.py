@@ -10,6 +10,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
+# Telegram JobQueue numbers weekdays from Sunday.
+SUNDAY = (0,)
+SATURDAY = (6,)
 logger = logging.getLogger(__name__)
 
 
@@ -37,8 +40,11 @@ def register_scheduler(
     if queue is None:
         raise SchedulerRegistrationError("The Telegram JobQueue is required to start the bot.")
 
-    def daily(callback, name, hour, minute):
-        return callback, "run_daily", {"name": name, "time": time(hour, minute, tzinfo=IST)}
+    def daily(callback, name, hour, minute, *, days=None):
+        options = {"name": name, "time": time(hour, minute, tzinfo=IST)}
+        if days is not None:
+            options["days"] = days
+        return callback, "run_daily", options
 
     def repeating(callback, name, interval, *, first):
         return callback, "run_repeating", {"name": name, "interval": interval, "first": first}
@@ -73,11 +79,11 @@ def register_scheduler(
         daily("loan_interest_reminder_job", "private_loan_interest_reminder_1000am", 10, 0),
         daily("judge_leave_pre_file_job", "judge_leave_and_holiday_alert_400pm", 16, 0),
         daily("evening_dashboard_job", "evening_dashboard_430pm", 16, 30),
-        daily("saturday_judge_leave_pre_file_job", "working_saturday_judge_leave_alert_1230pm", 12, 30),
-        daily("saturday_monday_file_finalization_job", "working_saturday_monday_files_100pm", 13, 0),
-        daily("sunday_file_arrival_job", "sunday_monday_file_arrival_200pm", 14, 0),
-        daily("sunday_missing_files_escalation_job", "sunday_missing_monday_files_515pm", 17, 15),
-        daily("sunday_final_file_readiness_job", "sunday_final_monday_readiness_545pm", 17, 45),
+        daily("saturday_judge_leave_pre_file_job", "working_saturday_judge_leave_alert_1230pm", 12, 30, days=SATURDAY),
+        daily("saturday_monday_file_finalization_job", "working_saturday_monday_files_100pm", 13, 0, days=SATURDAY),
+        daily("sunday_file_arrival_job", "sunday_monday_file_arrival_200pm", 14, 0, days=SUNDAY),
+        daily("sunday_missing_files_escalation_job", "sunday_missing_monday_files_515pm", 17, 15, days=SUNDAY),
+        daily("sunday_final_file_readiness_job", "sunday_final_monday_readiness_545pm", 17, 45, days=SUNDAY),
         daily("physical_file_next_dates_job", "physical_file_next_dates_500pm", 17, 0),
         daily("pending_tasks_summary_job", "pending_tasks_515pm", 17, 15),
         daily("completed_yesterday_summary_job", "completed_yesterday_915am", 9, 15),
