@@ -1,133 +1,106 @@
-"""
-Central scheduler for LawOfficeBot-v2.
-
-This module is responsible for registering all background jobs with the
-python-telegram-bot JobQueue.
-
-During the migration from the monolithic bot.py, this file acts as a bridge:
-the actual job callback functions still live in bot.py until they are moved
-into the jobs/ package.
-"""
+"""Register the production bot's recurring jobs in one place."""
 
 from __future__ import annotations
 
+import logging
+import os
 from collections.abc import Mapping
+from datetime import time
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from telegram.ext import Application
+IST = ZoneInfo("Asia/Kolkata")
+logger = logging.getLogger(__name__)
 
 
 class SchedulerRegistrationError(RuntimeError):
-    """Raised when a required scheduled job is missing."""
+    """Raised when a required scheduler dependency is unavailable."""
 
 
-def _require(namespace: Mapping[str, Any], name: str):
+def _poll_interval(variable: str, default: int, minimum_seconds: int, *, unit: int = 1) -> int:
     try:
-        return namespace[name]
-    except KeyError as exc:
-        raise SchedulerRegistrationError(
-            f"Scheduled job '{name}' is missing."
-        ) from exc
+        value = int(os.getenv(variable, str(default)))
+    except ValueError:
+        logger.warning("Invalid %s; using the default polling interval", variable)
+        value = default
+    return max(minimum_seconds, value * unit)
 
 
 def register_scheduler(
-    application: Application,
-    namespace: Mapping[str, Any],
+    application: Any,
+    callbacks: Mapping[str, Any],
+    *,
+    whatsapp_morning_time: time,
 ) -> None:
-    """
-    Register all recurring jobs.
+    """Register existing jobs with the Telegram JobQueue at bot startup."""
+    queue = application.job_queue
+    if queue is None:
+        raise SchedulerRegistrationError("The Telegram JobQueue is required to start the bot.")
 
-    Usage
-    -----
+    def daily(callback, name, hour, minute):
+        return callback, "run_daily", {"name": name, "time": time(hour, minute, tzinfo=IST)}
 
-    from scheduler import register_scheduler
+    def repeating(callback, name, interval, *, first):
+        return callback, "run_repeating", {"name": name, "interval": interval, "first": first}
 
-    register_scheduler(app, globals())
-    """
-
-    jq = application.job_queue
-
-    # ---------------------------------------------------------
-    # Hearing automation
-    # ---------------------------------------------------------
-
-    if "generate_hearing_reminders_job" in namespace:
-        jq.run_daily(
-            _require(namespace, "generate_hearing_reminders_job"),
-            time=_require(namespace, "HEARING_JOB_TIME"),
-            name="hearing_reminders",
-        )
-
-    # ---------------------------------------------------------
-    # Morning dashboard
-    # ---------------------------------------------------------
-
-    if "morning_dashboard_job" in namespace:
-        jq.run_daily(
-            _require(namespace, "morning_dashboard_job"),
-            time=_require(namespace, "MORNING_DASHBOARD_TIME"),
-            name="morning_dashboard",
-        )
-
-    # ---------------------------------------------------------
-    # Attendance
-    # ---------------------------------------------------------
-
-    if "attendance_summary_job" in namespace:
-        jq.run_daily(
-            _require(namespace, "attendance_summary_job"),
-            time=_require(namespace, "ATTENDANCE_SUMMARY_TIME"),
-            name="attendance_summary",
-        )
-
-    if "forgot_checkout_job" in namespace:
-        jq.run_repeating(
-            _require(namespace, "forgot_checkout_job"),
-            interval=300,
-            first=60,
-            name="forgot_checkout",
-        )
-
-    # ---------------------------------------------------------
-    # Deadlines
-    # ---------------------------------------------------------
-
-    if "deadline_alert_job" in namespace:
-        jq.run_hourly(
-            _require(namespace, "deadline_alert_job"),
-            name="deadline_alerts",
-        )
-
-    # ---------------------------------------------------------
-    # Cause list
-    # ---------------------------------------------------------
-
-    if "cause_list_job" in namespace:
-        jq.run_daily(
-            _require(namespace, "cause_list_job"),
-            time=_require(namespace, "CAUSE_LIST_TIME"),
-            name="cause_list",
-        )
-
-    # ---------------------------------------------------------
-    # Staff brief
-    # ---------------------------------------------------------
-
-    if "staff_brief_job" in namespace:
-        jq.run_daily(
-            _require(namespace, "staff_brief_job"),
-            time=_require(namespace, "STAFF_BRIEF_TIME"),
-            name="staff_brief",
-        )
-
-    # ---------------------------------------------------------
-    # Mobile update queue
-    # ---------------------------------------------------------
-
-    if "mobile_update_queue_job" in namespace:
-        jq.run_repeating(
-            _require(namespace, "mobile_update_queue_job"),
-            interval=900,
+    jobs = (
+        repeating("whatsapp_retry_job", "whatsapp_cloud_retry_queue", 600, first=90),
+        repeating(
+            "advocate_diaries_status_poll_job",
+            "advocate_diaries_lightweight_status_poll",
+            _poll_interval("ADVOCATE_DIARIES_STATUS_POLL_MINUTES", 60, 1800, unit=60), first=600,
+        ),
+        daily("whatsapp_case_notification_job", "whatsapp_client_case_notifications_900am", 9, 0),
+        repeating(
+            "advocate_diaries_writeback_retry_job",
+            "advocate_diaries_hearing_writeback_retry",
+            1800,
             first=120,
-            name="mobile_update_queue",
-        )
+        ),
+        daily("ecourts_backup_sync_job", "ecourts_drive_backup_reconciliation_next_day_1005", 10, 5),
+        repeating(
+            "ecourts_order_inbox_job",
+            "ecourts_drive_order_inbox",
+            _poll_interval("ECOURTS_ORDER_POLL_SECONDS", 900, 300), first=240,
+        ),
+        daily("ecourts_daily_operations_job", "ecourts_admin_operations_835am", 8, 35),
+        repeating("monitor_attendance_job", "monitor_attendance_job", 300, first=30),
+        repeating(
+            "email_monitor_job",
+            "office_email_monitor",
+            _poll_interval("EMAIL_ALERT_POLL_SECONDS", 300, 60), first=45,
+        ),
+        daily("loan_interest_reminder_job", "private_loan_interest_reminder_1000am", 10, 0),
+        daily("judge_leave_pre_file_job", "judge_leave_and_holiday_alert_400pm", 16, 0),
+        daily("evening_dashboard_job", "evening_dashboard_430pm", 16, 30),
+        daily("saturday_judge_leave_pre_file_job", "working_saturday_judge_leave_alert_1230pm", 12, 30),
+        daily("saturday_monday_file_finalization_job", "working_saturday_monday_files_100pm", 13, 0),
+        daily("sunday_file_arrival_job", "sunday_monday_file_arrival_200pm", 14, 0),
+        daily("sunday_missing_files_escalation_job", "sunday_missing_monday_files_515pm", 17, 15),
+        daily("sunday_final_file_readiness_job", "sunday_final_monday_readiness_545pm", 17, 45),
+        daily("physical_file_next_dates_job", "physical_file_next_dates_500pm", 17, 0),
+        daily("pending_tasks_summary_job", "pending_tasks_515pm", 17, 15),
+        daily("completed_yesterday_summary_job", "completed_yesterday_915am", 9, 15),
+        daily("task_deadline_alert_job", "task_deadline_alert_930am", 9, 30),
+        daily("manual_deadline_5pm_reminder_job", "manual_deadline_5pm", 17, 0),
+        daily("daily_ad_sync_v3_job", "daily_ad_mobile_sync_v3_845am", 8, 45),
+        daily("daily_cause_list_job", "automatic_cause_list_855am", 8, 55),
+        daily("morning_dashboard_job", "morning_dashboard_1005am", 10, 5),
+        daily("staff_morning_brief_job", "staff_morning_briefs_910am", 9, 10),
+        (
+            "whatsapp_staff_morning_job",
+            "run_daily",
+            {"name": "whatsapp_staff_morning_1005am", "time": whatsapp_morning_time},
+        ),
+        daily("staff_evening_accountability_job", "staff_evening_accountability_530pm", 17, 30),
+        daily("forgot_checkout_job", "forgot_checkout_reminder", 20, 30),
+        daily("daily_attendance_summary_job", "daily_attendance_summary", 21, 0),
+        daily("hearing_reminder_generation_job", "hearing_reminder_generation", 8, 30),
+    )
+
+    missing = [callback for callback, _, _ in jobs if not callable(callbacks.get(callback))]
+    if missing:
+        raise SchedulerRegistrationError(f"Scheduled callbacks missing: {', '.join(missing)}")
+
+    for callback, method, options in jobs:
+        getattr(queue, method)(callbacks[callback], **options)
