@@ -12,6 +12,7 @@ from typing import Any
 
 import psycopg2
 from psycopg2.extras import Json, execute_values
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 
 from config import DATABASE_URL
@@ -221,6 +222,33 @@ def ensure_ecourts_schema() -> None:
     finally:
         cur.close()
         conn.close()
+
+
+def backup_source_modified_times() -> dict[str, datetime | None]:
+    """Read only the current modification times of the configured Drive files."""
+    drive = get_drive_service()
+    if drive is None:
+        raise RuntimeError("Google Drive is not connected.")
+
+    result: dict[str, datetime | None] = {}
+    for label, file_id in (
+        ("District Court backup", DISTRICT_BACKUP_ID),
+        ("High Court backup", HIGH_COURT_BACKUP_ID),
+    ):
+        result[label] = None
+        if not file_id:
+            continue
+        try:
+            metadata = drive.files().get(
+                fileId=file_id, fields="modifiedTime,trashed", supportsAllDrives=True,
+            ).execute()
+            if not metadata.get("trashed") and metadata.get("modifiedTime"):
+                modified_at = datetime.fromisoformat(metadata["modifiedTime"].replace("Z", "+00:00"))
+                if modified_at.utcoffset() is not None:
+                    result[label] = modified_at
+        except (HttpError, OSError, TypeError, ValueError):
+            logger.warning("Could not read Drive modification time for %s", label)
+    return result
 
 
 def _download_text(file_id: str) -> str:

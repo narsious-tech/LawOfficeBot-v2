@@ -10,6 +10,7 @@ from telegram.constants import ChatType
 
 from services.access_policy import resolve_identity
 from services.ecourts_backup_service import (
+    backup_source_modified_times,
     latest_scheduled_backup_run,
     latest_scheduled_hearing_date_changes,
     recent_scheduled_backup_runs,
@@ -87,7 +88,8 @@ def _render_schedule(jobs, *, sync_lines=(), only_date=None):
     lines.extend([
         "",
         "Use /schedule for all jobs." if only_date is not None else "Use /schedule today for the rest of today.",
-        "Use /schedule imports for recent results or /schedule dates for hearing date changes.",
+        "Use /schedule imports for recent results, /schedule dates for hearing date changes, "
+        "or /schedule sources for Drive file timestamps.",
         "The upcoming times do not indicate completed runs. Some jobs skip days or require a feature to be enabled.",
     ])
 
@@ -175,6 +177,34 @@ def _render_hearing_date_changes(run):
     return "\n".join(lines)
 
 
+async def _source_status():
+    sources, latest = await asyncio.gather(
+        asyncio.to_thread(backup_source_modified_times),
+        asyncio.to_thread(latest_scheduled_backup_run),
+        return_exceptions=True,
+    )
+    lines = ["eCourts backup files · current Google Drive timestamps", ""]
+    if isinstance(sources, Exception):
+        logger.warning("Could not read eCourts Drive file timestamps")
+        lines.append("Drive file timestamps unavailable.")
+    else:
+        for label, modified_at in sources.items():
+            lines.append(f"• {label} last modified: {_run_time(modified_at)}")
+    if isinstance(latest, Exception):
+        logger.warning("Could not read eCourts Drive sync history")
+        lines.extend(["", "Scheduled import history unavailable."])
+    else:
+        last_success = latest["last_success_at"] if latest else None
+        imported_at = _run_time(last_success) if last_success else "none recorded"
+        lines.extend(["", f"Last successful scheduled import: {imported_at}"])
+    lines.extend([
+        "",
+        "Drive timestamps do not confirm when the court data was refreshed "
+        "or which versions the last import read.",
+    ])
+    return "\n".join(lines)
+
+
 async def schedule_status(update, context):
     chat = update.effective_chat
     user = update.effective_user
@@ -191,6 +221,9 @@ async def schedule_status(update, context):
         return
 
     args = [arg.lower() for arg in (getattr(context, "args", None) or ())]
+    if args == ["sources"]:
+        await message.reply_text(await _source_status())
+        return
     if args == ["dates"]:
         try:
             run = await asyncio.to_thread(latest_scheduled_hearing_date_changes)
@@ -212,7 +245,8 @@ async def schedule_status(update, context):
     if args not in ([], ["today"]):
         await message.reply_text(
             "Use /schedule for all jobs, /schedule today for the rest of today (IST), "
-            "/schedule imports for recent eCourts results, or /schedule dates for hearing date changes."
+            "/schedule imports for recent eCourts results, /schedule dates for hearing date changes, "
+            "or /schedule sources for Drive file timestamps."
         )
         return
     only_date = datetime.now(IST).date() if args else None
