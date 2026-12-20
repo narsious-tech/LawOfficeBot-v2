@@ -1388,6 +1388,39 @@ def review_ecourts_change_group(
         conn.close()
 
 
+def latest_scheduled_backup_run() -> dict[str, Any] | None:
+    """Read the scheduler's latest backup import and last successful finish."""
+    conn = _conn()
+    try:
+        conn.set_session(readonly=True)
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout = '2s'")
+            # Manual commands supply a Telegram actor ID; the scheduler does not.
+            cur.execute("""
+                SELECT status, started_at, finished_at, (
+                    SELECT finished_at
+                    FROM ecourts_backup_sync_runs
+                    WHERE triggered_by IS NULL AND status = 'SUCCESS'
+                          AND finished_at IS NOT NULL
+                    ORDER BY id DESC
+                    LIMIT 1
+                )
+                FROM ecourts_backup_sync_runs
+                WHERE triggered_by IS NULL
+                ORDER BY id DESC
+                LIMIT 1
+            """)
+            row = cur.fetchone()
+    except psycopg2.errors.UndefinedTable:
+        return None
+    finally:
+        conn.close()
+
+    if row is None:
+        return None
+    return dict(zip(("status", "started_at", "finished_at", "last_success_at"), row))
+
+
 def ecourts_operations_summary() -> dict[str, Any]:
     ensure_ecourts_schema()
     conn = _conn()
