@@ -1,9 +1,11 @@
 import os
 import unittest
-from datetime import time
+from datetime import datetime, time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
+
+from telegram.ext import JobQueue
 
 from scheduler import SchedulerRegistrationError, register_scheduler
 
@@ -56,6 +58,29 @@ class SchedulerTests(unittest.TestCase):
             name="whatsapp_staff_morning_1005am",
             time=self.custom_morning_time,
         )
+
+    def test_weekend_jobs_have_no_weekday_trigger(self):
+        queue = JobQueue()
+        register_scheduler(
+            SimpleNamespace(job_queue=queue), self.callbacks,
+            whatsapp_morning_time=self.custom_morning_time,
+        )
+        monday = datetime(2026, 12, 21, 8, tzinfo=IST)
+        expected = {
+            "working_saturday_judge_leave_alert_1230pm": (26, 12, 30),
+            "working_saturday_monday_files_100pm": (26, 13, 0),
+            "sunday_monday_file_arrival_200pm": (27, 14, 0),
+            "sunday_missing_monday_files_515pm": (27, 17, 15),
+            "sunday_final_monday_readiness_545pm": (27, 17, 45),
+            "ecourts_drive_backup_reconciliation_next_day_1005": (21, 10, 5),
+        }
+        for name, (day, hour, minute) in expected.items():
+            with self.subTest(job=name):
+                (job,) = queue.get_jobs_by_name(name)
+                self.assertEqual(
+                    job.trigger.get_next_fire_time(None, monday),
+                    datetime(2026, 12, day, hour, minute, tzinfo=IST),
+                )
 
     def test_poll_configuration_keeps_bounds_and_falls_back_on_invalid_values(self):
         with self.assertLogs("scheduler", level="WARNING"):
