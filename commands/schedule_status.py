@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from datetime import timezone
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from telegram.constants import ChatType
@@ -38,7 +38,7 @@ def _snapshot(job):
     return job.name, next_run
 
 
-def _render_schedule(jobs, *, sync_lines=()):
+def _render_schedule(jobs, *, sync_lines=(), only_date=None):
     rows = [_snapshot(job) for job in jobs if not job.removed]
     if not rows:
         return ["\n".join(["No scheduled jobs are registered in the running bot.", "", *sync_lines]).rstrip()]
@@ -51,11 +51,23 @@ def _render_schedule(jobs, *, sync_lines=()):
             name,
         )
 
-    lines = [f"📅 Scheduled jobs · {len(rows)} registered", ""]
+    registered_count = len(rows)
+    if only_date is not None:
+        rows = [
+            (name, next_run) for name, next_run in rows
+            if next_run is not None and next_run.astimezone(IST).date() == only_date
+        ]
+        title = f"📅 {only_date:%a, %d %b %Y} · {len(rows)} upcoming today"
+    else:
+        title = f"📅 Scheduled jobs · {registered_count} registered"
+
+    lines = [title, ""]
     if sync_lines:
         lines.extend([*sync_lines, ""])
     lines.append("Next scheduled times (IST)")
-    previous_day = None
+    if not rows:
+        lines.append("No more jobs are scheduled for today.")
+    previous_day = only_date.strftime("%a, %d %b %Y") if only_date is not None else None
     for name, next_run in sorted(rows, key=order):
         if next_run is None:
             day = "No next time available"
@@ -70,6 +82,7 @@ def _render_schedule(jobs, *, sync_lines=()):
         lines.append(f"• {entry}")
     lines.extend([
         "",
+        "Use /schedule for all jobs." if only_date is not None else "Use /schedule today for the rest of today.",
         "The upcoming times do not indicate completed runs. Some jobs skip days or require a feature to be enabled.",
     ])
 
@@ -126,6 +139,12 @@ async def schedule_status(update, context):
         await message.reply_text("Scheduled jobs are available to the administrator in the private bot chat.")
         return
 
+    args = [arg.lower() for arg in (getattr(context, "args", None) or ())]
+    if args not in ([], ["today"]):
+        await message.reply_text("Use /schedule for all jobs or /schedule today for the rest of today (IST).")
+        return
+    only_date = datetime.now(IST).date() if args else None
+
     queue = context.job_queue
     if queue is None:
         await message.reply_text("The job queue is unavailable in the running bot.")
@@ -136,5 +155,5 @@ async def schedule_status(update, context):
     except Exception:
         logger.warning("Could not read eCourts Drive sync history")
         sync_lines = ["eCourts Drive import · history unavailable"]
-    for text in _render_schedule(queue.jobs(), sync_lines=sync_lines):
+    for text in _render_schedule(queue.jobs(), sync_lines=sync_lines, only_date=only_date):
         await message.reply_text(text)
