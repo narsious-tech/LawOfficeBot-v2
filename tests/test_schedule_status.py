@@ -56,7 +56,7 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level=role)),
                     patch.object(schedule_status, "latest_scheduled_backup_run") as history,
                 ):
-                    await schedule_status.schedule_status(update, SimpleNamespace(job_queue=queue))
+                    await schedule_status.schedule_status(update, SimpleNamespace(job_queue=queue, args=["today"]))
                 queue.jobs.assert_not_called()
                 history.assert_not_called()
                 self.assertIn("administrator", message.reply_text.call_args.args[0])
@@ -72,6 +72,40 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
 
         text = schedule_status._render_schedule([PendingJob()])[0]
         self.assertIn("No next time available\n• Morning Dashboard", text)
+
+    async def test_today_command_uses_ist_and_excludes_other_days(self):
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(type="private"),
+            effective_user=SimpleNamespace(id=100),
+            effective_message=message,
+        )
+        jobs = [
+            SimpleNamespace(
+                name="office_email_monitor", removed=False,
+                next_t=datetime(2026, 12, 20, 19, 0, tzinfo=timezone.utc),
+            ),
+            SimpleNamespace(
+                name="sunday_monday_file_arrival_200pm", removed=False,
+                next_t=datetime(2026, 12, 27, 8, 30, tzinfo=timezone.utc),
+            ),
+            SimpleNamespace(name="unavailable_job", removed=False, next_t=None),
+        ]
+        with (
+            patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level="admin")),
+            patch.object(schedule_status, "latest_scheduled_backup_run", return_value=None),
+            patch.object(schedule_status, "datetime") as clock,
+        ):
+            clock.now.side_effect = lambda tz: datetime(2026, 12, 20, 18, 45, tzinfo=timezone.utc).astimezone(tz)
+            await schedule_status.schedule_status(
+                update, SimpleNamespace(job_queue=SimpleNamespace(jobs=lambda: jobs), args=["today"]),
+            )
+
+        text = message.reply_text.call_args.args[0]
+        self.assertIn("Mon, 21 Dec 2026 · 1 upcoming today", text)
+        self.assertIn("12:30 AM — Office email monitor", text)
+        self.assertNotIn("Sunday monday file arrival", text)
+        self.assertNotIn("Unavailable job", text)
 
     def test_groups_jobs_by_ist_date_and_time_instead_of_priority(self):
         def job(name, day, hour, minute):
