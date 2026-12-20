@@ -953,6 +953,54 @@ def list_ecourts_changes(
         conn.close()
 
 
+def latest_scheduled_hearing_date_changes() -> dict[str, Any] | None:
+    """Read up to 20 next-date changes from the latest scheduled attempt."""
+    page_size = 20
+    conn = _conn()
+    try:
+        conn.set_session(readonly=True)
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout = '2s'")
+            cur.execute("""
+                SELECT run.status, run.started_at, run.finished_at,
+                       change.cino, change.display_case_number, change.old_value, change.new_value
+                FROM (
+                    SELECT id, status, started_at, finished_at
+                    FROM ecourts_backup_sync_runs
+                    WHERE triggered_by IS NULL
+                    ORDER BY id DESC
+                    LIMIT 1
+                ) AS run
+                LEFT JOIN LATERAL (
+                    SELECT cino, display_case_number, old_value, new_value
+                    FROM ecourts_case_changes
+                    WHERE sync_run_id = run.id AND run.status = 'SUCCESS'
+                          AND field_name = 'next_hearing_date'
+                    ORDER BY cino
+                    LIMIT %s
+                ) AS change ON TRUE
+                ORDER BY change.cino
+            """, (page_size + 1,))
+            rows = cur.fetchall()
+    except psycopg2.errors.UndefinedTable:
+        return None
+    finally:
+        conn.close()
+
+    if not rows:
+        return None
+    status, started_at, finished_at, *_ = rows[0]
+    changes = [
+        {"cino": cino, "case_number": case_number, "before": before, "after": after}
+        for _, _, _, cino, case_number, before, after in rows[:page_size]
+        if cino is not None
+    ]
+    return {
+        "status": status, "started_at": started_at, "finished_at": finished_at,
+        "changes": changes, "has_more": len(rows) > page_size,
+    }
+
+
 def list_ecourts_change_groups(
     limit: int = 25,
     review_status: str = "PENDING",

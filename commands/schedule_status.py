@@ -9,7 +9,11 @@ from zoneinfo import ZoneInfo
 from telegram.constants import ChatType
 
 from services.access_policy import resolve_identity
-from services.ecourts_backup_service import latest_scheduled_backup_run, recent_scheduled_backup_runs
+from services.ecourts_backup_service import (
+    latest_scheduled_backup_run,
+    latest_scheduled_hearing_date_changes,
+    recent_scheduled_backup_runs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +87,7 @@ def _render_schedule(jobs, *, sync_lines=(), only_date=None):
     lines.extend([
         "",
         "Use /schedule for all jobs." if only_date is not None else "Use /schedule today for the rest of today.",
-        "Use /schedule imports for recent eCourts import results.",
+        "Use /schedule imports for recent results or /schedule dates for hearing date changes.",
         "The upcoming times do not indicate completed runs. Some jobs skip days or require a feature to be enabled.",
     ])
 
@@ -144,6 +148,31 @@ def _render_import_history(runs):
     return "\n".join(lines)
 
 
+def _render_hearing_date_changes(run):
+    lines = ["eCourts next hearing date changes · latest scheduled attempt"]
+    if run is None:
+        return "\n".join([*lines, "", "No scheduled attempts recorded."])
+    if run["status"] != "SUCCESS":
+        result, *_ = _sync_result_lines(run)
+        return "\n".join([*lines, "", result, "No completed import to show for this attempt."])
+
+    def short(value, limit, fallback):
+        return " ".join((value or "").split())[:limit] or fallback
+
+    lines.extend([f"Successful · {_run_time(run['finished_at'])}", ""])
+    for item in run["changes"]:
+        case = short(item["case_number"], 64, item["cino"])
+        before = short(item["before"], 20, "Not recorded")
+        after = short(item["after"], 20, "Not recorded")
+        lines.append(f"• {case}: {before} → {after}")
+    if run["has_more"]:
+        lines.append("Showing the first 20 changes.")
+    if not run["changes"]:
+        lines.append("No next hearing date changes recorded for this import.")
+    lines.extend(["", "These are changes in the eCourts backup. Check the office case record before acting on them."])
+    return "\n".join(lines)
+
+
 async def schedule_status(update, context):
     chat = update.effective_chat
     user = update.effective_user
@@ -160,6 +189,15 @@ async def schedule_status(update, context):
         return
 
     args = [arg.lower() for arg in (getattr(context, "args", None) or ())]
+    if args == ["dates"]:
+        try:
+            run = await asyncio.to_thread(latest_scheduled_hearing_date_changes)
+            text = _render_hearing_date_changes(run)
+        except Exception:
+            logger.warning("Could not read eCourts hearing date changes")
+            text = "eCourts next hearing date changes · history unavailable"
+        await message.reply_text(text)
+        return
     if args == ["imports"]:
         try:
             runs = await asyncio.to_thread(recent_scheduled_backup_runs)
@@ -172,7 +210,7 @@ async def schedule_status(update, context):
     if args not in ([], ["today"]):
         await message.reply_text(
             "Use /schedule for all jobs, /schedule today for the rest of today (IST), "
-            "or /schedule imports for recent eCourts results."
+            "/schedule imports for recent eCourts results, or /schedule dates for hearing date changes."
         )
         return
     only_date = datetime.now(IST).date() if args else None
