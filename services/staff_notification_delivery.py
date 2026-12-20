@@ -75,34 +75,91 @@ def flush_staff_notifications(phone):
         conn.close()
 
 
+def _recipient_groups(rows):
+    groups = {}
+    for row in rows:
+        name = str(row.get('staff_name') or '').strip()
+        if name:
+            groups.setdefault(name.casefold(), []).append((name, row.get('whatsapp_phone')))
+    return groups.values()
+
+
+def _event_status(conn, phone, stored_key):
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT sent_at IS NOT NULL, expires_at <= NOW()
+               FROM whatsapp_staff_notification_queue WHERE phone=%s AND event_key=%s""",
+            (phone, stored_key),
+        )
+        row = cur.fetchone()
+    if row and row[0]:
+        return 'sent'
+    return 'queued' if row and not row[1] else 'failed'
+
+
 def deliver_staff_whatsapp(text, event_key, names=None, expires_at=None):
     from services.whatsapp_cloud import normalize_phone
     result = {'sent': [], 'queued': [], 'missing': [], 'failed': []}
-    for staff in staff_recipients(names):
-        name, phone = staff['staff_name'], staff.get('whatsapp_phone')
-        if not phone:
+    stored_key = hashlib.sha256(str(event_key).encode()).hexdigest()
+    body = plain_text(text)
+    processed = {}
+    for profiles in _recipient_groups(staff_recipients(names)):
+        name = profiles[0][0]
+        raw_phones = {phone for _, phone in profiles if phone and str(phone).strip()}
+        if not raw_phones:
             result['missing'].append(name)
             continue
+        phones = set()
+        for raw in raw_phones:
+            try:
+                phones.add(normalize_phone(raw))
+            except ValueError:
+                logger.warning('Ignoring an invalid staff WhatsApp link for %s', name)
+        if len(phones) != 1:
+            # Two different valid links for one name cannot be resolved safely here.
+            result['failed'].append(name)
+            continue
+        phone = phones.pop()
+        if phone in processed:
+            result[processed[phone]].append(name)
+            continue
+        status = 'failed'
         conn = None
         try:
-            phone = normalize_phone(phone)
-            stored_key = hashlib.sha256(str(event_key).encode()).hexdigest()
             conn = psycopg2.connect(DATABASE_URL, connect_timeout=15)
             with conn.cursor() as cur:
                 _schema(cur)
-                cur.execute('''INSERT INTO whatsapp_staff_notification_queue(phone,event_key,body,expires_at)
+                cur.execute("""INSERT INTO whatsapp_staff_notification_queue(phone,event_key,body,expires_at)
                     VALUES (%s,%s,%s,COALESCE(%s::timestamptz,NOW()+INTERVAL '3 days'))
-                    ON CONFLICT(phone,event_key) DO NOTHING''', (phone, stored_key, plain_text(text), expires_at))
+                    ON CONFLICT(phone,event_key) DO NOTHING""", (phone, stored_key, body, expires_at))
             conn.commit()
-            status = flush_staff_notifications(phone)
-            result['queued' if status == 'QUEUED' else 'sent'].append(name)
+            status = _event_status(conn, phone, stored_key)
+            conn.commit()
+            if status == 'queued':
+                # The generic flush result describes the phone, not this event.
+                status = 'failed'
+                flush_staff_notifications(phone)
+                status = _event_status(conn, phone, stored_key)
         except Exception:
             logger.exception('Staff WhatsApp delivery failed for %s', name)
-            result['failed'].append(name)
         finally:
             if conn:
                 conn.close()
+        processed[phone] = status
+        result[status].append(name)
     return result
+
+
+def staff_whatsapp_status_lines(result):
+    labels = (
+        ('sent', 'WhatsApp submitted'),
+        ('queued', 'WhatsApp queued (may require another message to the bot)'),
+        ('missing', 'WhatsApp not linked'),
+        ('failed', 'WhatsApp failed or conflicting link'),
+    )
+    return [f"{label}: {', '.join(result[key])}" for key, label in labels if result[key]] or [
+        'WhatsApp: no eligible staff recipients.'
+    ]
 
 
 def file_event_key(target, text):

@@ -323,16 +323,14 @@ async def evening_file_selection_callback(update: Update, context: ContextTypes.
             except Exception:
                 logger.exception("Could not send selected file list to %s", name)
                 missing.append(name)
-        from services.staff_notification_delivery import deliver_staff_whatsapp, file_event_key
+        from services.staff_notification_delivery import deliver_staff_whatsapp, file_event_key, staff_whatsapp_status_lines
         from datetime import timedelta
         expires = datetime.combine(target + timedelta(days=1), datetime.min.time(), tzinfo=IST)
         wa_result = await asyncio.to_thread(deliver_staff_whatsapp, text, file_event_key(target, text), None, expires)
-        confirmation = f"✅ Selected file list sent to: {', '.join(delivered) or 'nobody'}."
+        confirmation = f"📁 Selected file list · Telegram sent to: {', '.join(delivered) or 'nobody'}."
         if missing:
             confirmation += f"\n⚠️ Telegram account not linked/reachable: {', '.join(missing)}."
-        confirmation += "\nWhatsApp submitted: " + (', '.join(wa_result['sent']) or 'None')
-        confirmation += "\nWhatsApp queued until next message: " + (', '.join(wa_result['queued']) or 'None')
-        confirmation += "\nWhatsApp unlinked/failed: " + (', '.join(wa_result['missing'] + wa_result['failed']) or 'None')
+        confirmation += "\n" + "\n".join(staff_whatsapp_status_lines(wa_result))
         await context.bot.send_message(chat_id=query.message.chat.id, text=confirmation)
         await _safe_edit_selection(query, state, target, page)
         return

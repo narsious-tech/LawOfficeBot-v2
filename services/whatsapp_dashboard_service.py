@@ -403,13 +403,12 @@ def deliver_selected_files(owner_phone: str, owner_id: int | None) -> str:
     save_file_assignments(target, cases, set(range(len(cases))), owner_id or 0, "Ajay Chawla")
     digest = hashlib.sha256("|".join(str(row["id"]) for row in selected).encode()).hexdigest()
     message = _selected_file_message(target, selected)
-    from services.staff_notification_delivery import deliver_staff_whatsapp, file_event_key
+    from services.staff_notification_delivery import deliver_staff_whatsapp, file_event_key, staff_whatsapp_status_lines
     from datetime import timedelta
     expires = datetime.combine(target + timedelta(days=1), datetime.min.time(), tzinfo=IST)
     result = deliver_staff_whatsapp(message, file_event_key(target, message), expires_at=expires)
     lines = ["📁 PHYSICAL FILE DELIVERY RESULT", f"Selected files: {len(selected)}"]
-    for key, label in (("sent", "Submitted"), ("queued", "Queued until next WhatsApp message"), ("missing", "WhatsApp not linked"), ("failed", "Failed")):
-        lines.append(f"{label}: {', '.join(result[key]) or 'None'}")
+    lines.extend(staff_whatsapp_status_lines(result))
     lines.append("No paid template was used.")
     return "\n".join(lines)[:4000]
 
