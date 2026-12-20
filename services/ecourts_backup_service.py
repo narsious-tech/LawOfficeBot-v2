@@ -1404,7 +1404,7 @@ def latest_scheduled_backup_run() -> dict[str, Any] | None:
                           AND finished_at IS NOT NULL
                     ORDER BY id DESC
                     LIMIT 1
-                )
+                ), district_count, high_court_count, matched_count, conflict_count
                 FROM ecourts_backup_sync_runs
                 WHERE triggered_by IS NULL
                 ORDER BY id DESC
@@ -1418,7 +1418,10 @@ def latest_scheduled_backup_run() -> dict[str, Any] | None:
 
     if row is None:
         return None
-    return dict(zip(("status", "started_at", "finished_at", "last_success_at"), row))
+    return dict(zip((
+        "status", "started_at", "finished_at", "last_success_at",
+        "district_count", "high_court_count", "matched_count", "conflict_count",
+    ), row))
 
 
 def ecourts_operations_summary() -> dict[str, Any]:

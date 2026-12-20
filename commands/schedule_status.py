@@ -119,7 +119,12 @@ def _sync_status_lines(run):
         result = "Result unavailable."
 
     lines = [title, result]
-    if status != "SUCCESS" and run["last_success_at"] is not None:
+    if status == "SUCCESS":
+        lines.extend([
+            f"Backup records: {run['district_count']:,} District Court · {run['high_court_count']:,} High Court",
+            f"Reconciliation: {run['matched_count']:,} matched · {run['conflict_count']:,} conflicts",
+        ])
+    elif run["last_success_at"] is not None:
         lines.append(f"Last successful import: {_run_time(run['last_success_at'])}")
     return lines
 
