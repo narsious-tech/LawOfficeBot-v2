@@ -164,6 +164,35 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Last successful import: 20 Dec 2026, 10:09 AM IST", lines)
         self.assertFalse(any(line.startswith("Backup records:") for line in lines))
 
+    async def test_import_history_shows_failures_and_successes_without_job_queue(self):
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(type="private"),
+            effective_user=SimpleNamespace(id=100),
+            effective_message=message,
+        )
+        failed = datetime(2026, 12, 21, 4, 36, tzinfo=timezone.utc)
+        success = datetime(2026, 12, 20, 4, 35, tzinfo=timezone.utc)
+        runs = [
+            {"status": "FAILED", "finished_at": failed, "error_message": "private error"},
+            {
+                "status": "SUCCESS", "finished_at": success, "district_count": 1523,
+                "high_court_count": 7, "matched_count": 280, "conflict_count": 0,
+            },
+        ]
+        with (
+            patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level="admin")),
+            patch.object(schedule_status, "recent_scheduled_backup_runs", return_value=runs),
+        ):
+            await schedule_status.schedule_status(update, SimpleNamespace(args=["imports"], job_queue=None))
+        text = message.reply_text.call_args.args[0]
+        self.assertIn(
+            "• Failed · 21 Dec 2026, 10:06 AM IST\n\n• Successful · 20 Dec 2026, 10:05 AM IST",
+            text,
+        )
+        self.assertIn("Reconciliation: 280 matched · 0 conflicts", text)
+        self.assertNotIn("private error", text)
+
     async def test_database_failure_keeps_upcoming_times_visible(self):
         message = SimpleNamespace(reply_text=AsyncMock())
         update = SimpleNamespace(
@@ -191,7 +220,7 @@ class ScheduledBackupRunTests(unittest.TestCase):
     def test_reader_uses_a_read_only_session_and_excludes_manual_runs(self):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
-        cur.fetchone.return_value = ("SUCCESS", "start", "end", "end", 1515, 7, 271, 0)
+        cur.fetchall.return_value = [("SUCCESS", "start", "end", "end", 1515, 7, 271, 0)]
         with patch.object(ecourts, "_conn", return_value=conn):
             run = ecourts.latest_scheduled_backup_run()
         self.assertEqual(run["last_success_at"], "end")
@@ -204,8 +233,25 @@ class ScheduledBackupRunTests(unittest.TestCase):
         queries = [call.args[0] for call in cur.execute.call_args_list]
         self.assertEqual(len(queries), 2)
         self.assertEqual(queries[1].count("triggered_by IS NULL"), 2)
+        self.assertEqual(cur.execute.call_args.args[1], (1,))
         conn.commit.assert_not_called()
         conn.close.assert_called_once()
+
+    def test_recent_reader_requests_five_newest_scheduled_attempts(self):
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        cur.fetchall.return_value = [
+            ("FAILED", "new start", "new finish", "previous finish", 0, 0, 0, 0),
+            ("SUCCESS", "previous start", "previous finish", "previous finish", 1515, 7, 271, 0),
+        ]
+        with patch.object(ecourts, "_conn", return_value=conn):
+            runs = ecourts.recent_scheduled_backup_runs()
+        self.assertEqual([run["status"] for run in runs], ["FAILED", "SUCCESS"])
+        query, params = cur.execute.call_args.args
+        self.assertEqual(params, (5,))
+        self.assertIn("ORDER BY id DESC", query)
+        self.assertIn("WHERE triggered_by IS NULL", query)
+        conn.set_session.assert_called_once_with(readonly=True)
 
     def test_reader_handles_absent_history_table_without_creating_it(self):
         conn = MagicMock()

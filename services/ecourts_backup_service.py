@@ -1390,6 +1390,16 @@ def review_ecourts_change_group(
 
 def latest_scheduled_backup_run() -> dict[str, Any] | None:
     """Read the scheduler's latest backup import and last successful finish."""
+    runs = _scheduled_backup_runs(1)
+    return runs[0] if runs else None
+
+
+def recent_scheduled_backup_runs() -> list[dict[str, Any]]:
+    """Read up to five scheduled attempts, most recent first."""
+    return _scheduled_backup_runs(5)
+
+
+def _scheduled_backup_runs(limit: int) -> list[dict[str, Any]]:
     conn = _conn()
     try:
         conn.set_session(readonly=True)
@@ -1408,20 +1418,19 @@ def latest_scheduled_backup_run() -> dict[str, Any] | None:
                 FROM ecourts_backup_sync_runs
                 WHERE triggered_by IS NULL
                 ORDER BY id DESC
-                LIMIT 1
-            """)
-            row = cur.fetchone()
+                LIMIT %s
+            """, (limit,))
+            rows = cur.fetchall()
     except psycopg2.errors.UndefinedTable:
-        return None
+        return []
     finally:
         conn.close()
 
-    if row is None:
-        return None
-    return dict(zip((
+    columns = (
         "status", "started_at", "finished_at", "last_success_at",
         "district_count", "high_court_count", "matched_count", "conflict_count",
-    ), row))
+    )
+    return [dict(zip(columns, row)) for row in rows]
 
 
 def ecourts_operations_summary() -> dict[str, Any]:

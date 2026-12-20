@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from telegram.constants import ChatType
 
 from services.access_policy import resolve_identity
-from services.ecourts_backup_service import latest_scheduled_backup_run
+from services.ecourts_backup_service import latest_scheduled_backup_run, recent_scheduled_backup_runs
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,7 @@ def _render_schedule(jobs, *, sync_lines=(), only_date=None):
     lines.extend([
         "",
         "Use /schedule for all jobs." if only_date is not None else "Use /schedule today for the rest of today.",
+        "Use /schedule imports for recent eCourts import results.",
         "The upcoming times do not indicate completed runs. Some jobs skip days or require a feature to be enabled.",
     ])
 
@@ -103,11 +104,7 @@ def _run_time(value):
     return value.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
 
 
-def _sync_status_lines(run):
-    title = "eCourts Drive import · latest scheduled attempt"
-    if run is None:
-        return [title, "No scheduled attempt recorded."]
-
+def _sync_result_lines(run):
     status = run["status"]
     if status == "SUCCESS":
         result = f"Successful · {_run_time(run['finished_at'])}"
@@ -118,15 +115,33 @@ def _sync_status_lines(run):
     else:
         result = "Result unavailable."
 
-    lines = [title, result]
+    lines = [result]
     if status == "SUCCESS":
         lines.extend([
             f"Backup records: {run['district_count']:,} District Court · {run['high_court_count']:,} High Court",
             f"Reconciliation: {run['matched_count']:,} matched · {run['conflict_count']:,} conflicts",
         ])
-    elif run["last_success_at"] is not None:
+    return lines
+
+
+def _sync_status_lines(run):
+    title = "eCourts Drive import · latest scheduled attempt"
+    if run is None:
+        return [title, "No scheduled attempt recorded."]
+    lines = [title, *_sync_result_lines(run)]
+    if run["status"] != "SUCCESS" and run["last_success_at"] is not None:
         lines.append(f"Last successful import: {_run_time(run['last_success_at'])}")
     return lines
+
+
+def _render_import_history(runs):
+    lines = ["eCourts Drive import · recent scheduled attempts"]
+    if not runs:
+        lines.extend(["", "No scheduled attempts recorded."])
+    for run in runs:
+        result, *details = _sync_result_lines(run)
+        lines.extend(["", f"• {result}", *details])
+    return "\n".join(lines)
 
 
 async def schedule_status(update, context):
@@ -145,8 +160,20 @@ async def schedule_status(update, context):
         return
 
     args = [arg.lower() for arg in (getattr(context, "args", None) or ())]
+    if args == ["imports"]:
+        try:
+            runs = await asyncio.to_thread(recent_scheduled_backup_runs)
+            text = _render_import_history(runs)
+        except Exception:
+            logger.warning("Could not read eCourts Drive sync history")
+            text = "eCourts Drive import · history unavailable"
+        await message.reply_text(text)
+        return
     if args not in ([], ["today"]):
-        await message.reply_text("Use /schedule for all jobs or /schedule today for the rest of today (IST).")
+        await message.reply_text(
+            "Use /schedule for all jobs, /schedule today for the rest of today (IST), "
+            "or /schedule imports for recent eCourts results."
+        )
         return
     only_date = datetime.now(IST).date() if args else None
 
