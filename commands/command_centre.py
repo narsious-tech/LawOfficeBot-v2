@@ -18,6 +18,7 @@ from telegram.constants import ChatType, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes
 
+from commands.schedule_status import schedule_status
 from services.access_policy import ROLE_RANK, required_level_for_command, resolve_identity
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,7 @@ ITEMS = (
 
     # Admin/system
     MenuItem("officestatus", "🏢 Office Status", "officestatus", "Operational status overview.", "staff", "supervisor"),
+    MenuItem("schedule", "📅 Scheduled Jobs", "schedule", "View the next scheduled times in IST.", "admin", "admin"),
     MenuItem("mobilesync", "🔄 Advocate Diaries Sync", "synccasesv3", "Synchronize Advocate Diaries cases and client contact data.", "admin", "admin", direct=False),
     MenuItem("emailtest", "🧪 Test Email Alerts", "testemailalerts", "Run the email monitor now.", "admin", "admin", direct=False),
     MenuItem("testwa", "🧪 Test WhatsApp", "testwhatsapp", "Submits a real test message to the number provided.", "admin", "admin", direct=False, usage="/testwhatsapp PHONE"),
@@ -404,4 +406,5 @@ def register_command_centre(app) -> None:
     app.add_handler(CommandHandler(["start", "home", "office", "menu", "command"], main_menu_command), group=-20)
     app.add_handler(CommandHandler(["commands", "help"], command_directory), group=-20)
     app.add_handler(CommandHandler("admin", maintenance_command), group=-20)
+    app.add_handler(CommandHandler("schedule", schedule_status), group=-20)
     app.add_handler(CallbackQueryHandler(command_centre_callback, pattern=r"^cc:"), group=-20)
