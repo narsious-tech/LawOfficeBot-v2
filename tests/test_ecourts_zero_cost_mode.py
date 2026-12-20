@@ -1,9 +1,8 @@
 import os
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
-from services.ecourtsindia_api_service import api_enabled
+from services import ecourtsindia_api_service as ecourts
 
 
 class ECourtsZeroCostModeTests(unittest.TestCase):
@@ -13,7 +12,7 @@ class ECourtsZeroCostModeTests(unittest.TestCase):
             "ECOURTSINDIA_API_ENABLED": "true",
             "ECOURTSINDIA_PAID_API_ALLOWED": "false",
         }, clear=False):
-            self.assertFalse(api_enabled())
+            self.assertFalse(ecourts.api_enabled())
 
     def test_api_requires_both_flags_and_key(self):
         with patch.dict(os.environ, {
@@ -21,15 +20,18 @@ class ECourtsZeroCostModeTests(unittest.TestCase):
             "ECOURTSINDIA_API_ENABLED": "true",
             "ECOURTSINDIA_PAID_API_ALLOWED": "true",
         }, clear=False):
-            self.assertTrue(api_enabled())
+            self.assertTrue(ecourts.api_enabled())
 
-    def test_bot_schedules_only_daily_backup_reconciliation(self):
-        source = (Path(__file__).parents[1] / "bot.py").read_text(encoding="utf-8")
-        scheduling = source[source.index("# Low-cost mode:"):]
-        self.assertIn("run_daily(\n    ecourts_backup_sync_job", scheduling)
-        self.assertNotIn("run_repeating(\n    ecourts_order_inbox_job", scheduling)
-        self.assertNotIn("run_daily(\n    ecourts_daily_operations_job", scheduling)
-        self.assertIn("ECOURTS_BACKUP_SYNC_HOUR_IST", scheduling)
+    def test_download_skips_paid_scan_without_consent(self):
+        with patch.dict(os.environ, {
+            "ECOURTSINDIA_API_KEY": "configured-key",
+            "ECOURTSINDIA_API_ENABLED": "true",
+            "ECOURTSINDIA_PAID_API_ALLOWED": "false",
+        }, clear=False), patch.object(ecourts, "ensure_api_schema") as schema:
+            result = ecourts.download_new_orders()
+        schema.assert_not_called()
+        self.assertFalse(result["enabled"])
+        self.assertEqual(result["downloaded"], 0)
 
 
 if __name__ == "__main__":
