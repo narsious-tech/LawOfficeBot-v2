@@ -14,7 +14,7 @@ from services.ecourts_backup_service import latest_scheduled_backup_run
 logger = logging.getLogger(__name__)
 
 IST = ZoneInfo("Asia/Kolkata")
-KEY_JOBS = {
+JOB_LABELS = {
     "ecourts_drive_backup_reconciliation_next_day_1005": "eCourts Drive sync (next day)",
     "daily_ad_mobile_sync_v3_845am": "Advocate Diaries sync",
     "morning_dashboard_1005am": "Morning Dashboard",
@@ -24,8 +24,8 @@ KEY_JOBS = {
 
 
 def _job_label(name):
-    if name in KEY_JOBS:
-        return KEY_JOBS[name]
+    if name in JOB_LABELS:
+        return JOB_LABELS[name]
     label = re.sub(r"_\d{1,4}(?:am|pm)?$", "", name)
     return label.replace("_", " ").capitalize()[:80]
 
@@ -46,7 +46,6 @@ def _render_schedule(jobs, *, sync_lines=()):
     def order(row):
         name, next_run = row
         return (
-            name not in KEY_JOBS,
             next_run is None,
             next_run.astimezone(timezone.utc).timestamp() if next_run else float("inf"),
             name,
@@ -55,13 +54,20 @@ def _render_schedule(jobs, *, sync_lines=()):
     lines = [f"📅 Scheduled jobs · {len(rows)} registered", ""]
     if sync_lines:
         lines.extend([*sync_lines, ""])
-    lines.extend(["Next scheduled times (IST)", ""])
+    lines.append("Next scheduled times (IST)")
+    previous_day = None
     for name, next_run in sorted(rows, key=order):
         if next_run is None:
-            when = "No next time available"
+            day = "No next time available"
+            entry = _job_label(name)
         else:
-            when = next_run.astimezone(IST).strftime("%d %b, %I:%M %p")
-        lines.append(f"• {_job_label(name)} — {when}")
+            local = next_run.astimezone(IST)
+            day = local.strftime("%a, %d %b %Y")
+            entry = f"{local:%I:%M %p} — {_job_label(name)}"
+        if day != previous_day:
+            lines.extend(["", day])
+            previous_day = day
+        lines.append(f"• {entry}")
     lines.extend([
         "",
         "The upcoming times do not indicate completed runs. Some jobs skip days or require a feature to be enabled.",

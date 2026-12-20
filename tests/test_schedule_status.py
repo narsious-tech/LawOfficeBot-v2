@@ -36,8 +36,8 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
         ):
             await schedule_status.schedule_status(update, SimpleNamespace(job_queue=queue))
         text = message.reply_text.call_args.args[0]
-        self.assertIn("eCourts Drive sync (next day) — 21 Dec, 10:05 AM", text)
-        self.assertIn("Email monitor — No next time available", text)
+        self.assertIn("Mon, 21 Dec 2026\n• 10:05 AM — eCourts Drive sync (next day)", text)
+        self.assertIn("No next time available\n• Email monitor", text)
         self.assertIn("Successful · 20 Dec 2026, 10:08 AM IST", text)
         self.assertNotIn("Obsolete job", text)
         self.assertEqual(len(queue.mock_calls), 1)
@@ -71,7 +71,27 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
                 raise AttributeError("Scheduler has not started")
 
         text = schedule_status._render_schedule([PendingJob()])[0]
-        self.assertIn("Morning Dashboard — No next time available", text)
+        self.assertIn("No next time available\n• Morning Dashboard", text)
+
+    def test_groups_jobs_by_ist_date_and_time_instead_of_priority(self):
+        def job(name, day, hour, minute):
+            return SimpleNamespace(
+                name=name, removed=False,
+                next_t=datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc),
+            )
+
+        text = schedule_status._render_schedule([
+            job("morning_dashboard_1005am", 21, 4, 35),
+            job("automatic_cause_list_855am", 21, 3, 25),
+            job("monitor_attendance_job", 20, 19, 0),
+            job("pending_tasks_515pm", 20, 11, 45),
+        ])[0]
+        self.assertIn(
+            "Sun, 20 Dec 2026\n• 05:15 PM — Pending tasks\n\n"
+            "Mon, 21 Dec 2026\n• 12:30 AM — Monitor attendance job\n"
+            "• 08:55 AM — Automatic cause list\n• 10:05 AM — Morning Dashboard",
+            text,
+        )
 
     async def test_real_telegram_queue_displays_scheduled_time(self):
         async def never_run(context):
@@ -121,7 +141,7 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
             await schedule_status.schedule_status(update, SimpleNamespace(job_queue=SimpleNamespace(jobs=lambda: [job])))
         text = message.reply_text.call_args.args[0]
         self.assertIn("history unavailable", text)
-        self.assertIn("Morning Dashboard — 21 Dec, 10:05 AM", text)
+        self.assertIn("Mon, 21 Dec 2026\n• 10:05 AM — Morning Dashboard", text)
         self.assertNotIn("internal detail", text)
 
 
