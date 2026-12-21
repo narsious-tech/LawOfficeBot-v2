@@ -981,8 +981,10 @@ def list_ecourts_changes(
         conn.close()
 
 
-def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | None:
-    """Read a page of next-date changes from the latest scheduled attempt."""
+def latest_scheduled_hearing_date_changes(
+    page: int = 1, run_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Read a page from one scheduled attempt, defaulting to the latest."""
     page_size = 20
     offset = (page - 1) * page_size
     conn = _conn()
@@ -991,7 +993,7 @@ def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | Non
         with conn.cursor() as cur:
             cur.execute("SET LOCAL statement_timeout = '2s'")
             cur.execute("""
-                SELECT run.status, run.started_at, run.finished_at,
+                SELECT run.id, run.status, run.started_at, run.finished_at,
                        (
                            SELECT COUNT(*) FROM ecourts_case_changes
                            WHERE sync_run_id = run.id AND run.status = 'SUCCESS'
@@ -1002,6 +1004,7 @@ def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | Non
                     SELECT id, status, started_at, finished_at
                     FROM ecourts_backup_sync_runs
                     WHERE triggered_by IS NULL
+                          AND (%s::bigint IS NULL OR id = %s)
                     ORDER BY id DESC
                     LIMIT 1
                 ) AS run
@@ -1015,7 +1018,7 @@ def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | Non
                     OFFSET %s
                 ) AS change ON TRUE
                 ORDER BY change.cino
-            """, (page_size, offset))
+            """, (run_id, run_id, page_size, offset))
             rows = cur.fetchall()
     except psycopg2.errors.UndefinedTable:
         return None
@@ -1024,14 +1027,15 @@ def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | Non
 
     if not rows:
         return None
-    status, started_at, finished_at, total_changes, *_ = rows[0]
+    selected_id, status, started_at, finished_at, total_changes, *_ = rows[0]
     changes = [
         {"cino": cino, "case_number": case_number, "before": before, "after": after}
-        for _, _, _, _, cino, case_number, before, after in rows
+        for _, _, _, _, _, cino, case_number, before, after in rows
         if cino is not None
     ]
     return {
         "status": status, "started_at": started_at, "finished_at": finished_at,
+        "run_id": selected_id,
         "changes": changes, "total_changes": total_changes, "offset": offset,
         "has_more": offset + len(changes) < total_changes,
     }
