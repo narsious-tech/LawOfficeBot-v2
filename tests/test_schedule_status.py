@@ -201,16 +201,19 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
                 "cino": "TEST000000000001", "case_number": "CS/123/2026",
                 "before": "2026-12-23", "after": "2027-01-08",
             }],
-            "has_more": False,
+            "has_more": True,
         }
         with (
             patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level="admin")),
-            patch.object(schedule_status, "latest_scheduled_hearing_date_changes", return_value=run),
+            patch.object(schedule_status, "latest_scheduled_hearing_date_changes", return_value=run) as read,
         ):
-            await schedule_status.schedule_status(update, SimpleNamespace(args=["dates"]))
+            await schedule_status.schedule_status(update, SimpleNamespace(args=["dates", "2"]))
+        read.assert_called_once_with(2)
         text = message.reply_text.call_args.args[0]
         self.assertIn("Successful · 20 Dec 2026, 10:05 AM IST", text)
         self.assertIn("CS/123/2026: 2026-12-23 → 2027-01-08", text)
+        self.assertIn("Page 2", text)
+        self.assertIn("Next page: /schedule dates 3", text)
         self.assertIn("changes in the eCourts backup", text)
 
     def test_dates_view_distinguishes_failure_from_no_changes(self):
@@ -299,14 +302,14 @@ class ScheduledBackupRunTests(unittest.TestCase):
             ("SUCCESS", "start", "end", f"TEST{i}", None, None, "2027-01-08") for i in range(21)
         ]
         with patch.object(ecourts, "_conn", return_value=conn):
-            run = ecourts.latest_scheduled_hearing_date_changes()
+            run = ecourts.latest_scheduled_hearing_date_changes(2)
         self.assertEqual(len(run["changes"]), 20)
         self.assertTrue(run["has_more"])
         query, params = cur.execute.call_args.args
         self.assertIn("WHERE triggered_by IS NULL", query)
         self.assertIn("WHERE sync_run_id = run.id", query)
         self.assertIn("field_name = 'next_hearing_date'", query)
-        self.assertEqual(params, (21,))
+        self.assertEqual(params, (21, 20))
         conn.set_session.assert_called_once_with(readonly=True)
 
     def test_reader_uses_a_read_only_session_and_excludes_manual_runs(self):
