@@ -201,24 +201,26 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
                 "cino": f"TEST{n:012d}", "case_number": f"CS/{n}/2026",
                 "before": "2026-12-23", "after": "2027-01-08",
             } for n in range(123, 143)],
-            "has_more": True, "total_changes": 246, "offset": 20,
+            "has_more": True, "total_changes": 246, "offset": 20, "run_id": 42,
         }
         with (
             patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level="admin")),
             patch.object(schedule_status, "latest_scheduled_hearing_date_changes", return_value=run) as read,
         ):
-            await schedule_status.schedule_status(update, SimpleNamespace(args=["dates", "2"]))
-        read.assert_called_once_with(2)
+            await schedule_status.schedule_status(update, SimpleNamespace(args=["dates", "2", "42"]))
+        read.assert_called_once_with(2, 42)
         text = message.reply_text.call_args.args[0]
         self.assertIn("Successful · 20 Dec 2026, 10:05 AM IST", text)
         self.assertIn("CS/123/2026: 2026-12-23 → 2027-01-08", text)
         self.assertIn("Page 2 · Showing 21–40 of 246 changes", text)
-        self.assertIn("Next page: /schedule dates 3", text)
+        self.assertIn("Next page: /schedule dates 3 42", text)
+        self.assertIn("Previous page: /schedule dates 1 42", text)
+        self.assertIn("scheduled import #42", text)
         self.assertIn("changes in the eCourts backup", text)
 
     def test_dates_view_distinguishes_failure_from_no_changes(self):
         finished = datetime(2026, 12, 20, 4, 35, tzinfo=timezone.utc)
-        run = {"finished_at": finished, "changes": [], "has_more": False, "total_changes": 0}
+        run = {"finished_at": finished, "changes": [], "has_more": False, "total_changes": 0, "run_id": 42}
         self.assertIn(
             "No completed import",
             schedule_status._render_hearing_date_changes({**run, "status": "FAILED"}),
@@ -303,10 +305,10 @@ class ScheduledBackupRunTests(unittest.TestCase):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
         cur.fetchall.return_value = [
-            ("SUCCESS", "start", "end", 246, f"TEST{i}", None, None, "2027-01-08") for i in range(20)
+            (42, "SUCCESS", "start", "end", 246, f"TEST{i}", None, None, "2027-01-08") for i in range(20)
         ]
         with patch.object(ecourts, "_conn", return_value=conn):
-            run = ecourts.latest_scheduled_hearing_date_changes(2)
+            run = ecourts.latest_scheduled_hearing_date_changes(2, 42)
         self.assertEqual(len(run["changes"]), 20)
         self.assertTrue(run["has_more"])
         self.assertEqual(run["total_changes"], 246)
@@ -314,7 +316,7 @@ class ScheduledBackupRunTests(unittest.TestCase):
         self.assertIn("WHERE triggered_by IS NULL", query)
         self.assertIn("WHERE sync_run_id = run.id", query)
         self.assertIn("field_name = 'next_hearing_date'", query)
-        self.assertEqual(params, (20, 20))
+        self.assertEqual(params, (42, 42, 20, 20))
         conn.set_session.assert_called_once_with(readonly=True)
 
     def test_reader_uses_a_read_only_session_and_excludes_manual_runs(self):

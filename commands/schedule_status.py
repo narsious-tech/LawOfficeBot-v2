@@ -152,10 +152,12 @@ def _render_import_history(runs):
     return "\n".join(lines)
 
 
-def _render_hearing_date_changes(run, page=1):
-    lines = ["eCourts next hearing date changes · latest scheduled attempt"]
+def _render_hearing_date_changes(run, page=1, run_id=None):
+    heading = f"scheduled import #{run_id}" if run_id else "latest scheduled attempt"
+    lines = [f"eCourts next hearing date changes · {heading}"]
     if run is None:
-        return "\n".join([*lines, "", "No scheduled attempts recorded."])
+        empty = "Scheduled import not found." if run_id else "No scheduled attempts recorded."
+        return "\n".join([*lines, "", empty])
     if run["status"] != "SUCCESS":
         result, *_ = _sync_result_lines(run)
         return "\n".join([*lines, "", result, "No completed import to show for this attempt."])
@@ -180,9 +182,11 @@ def _render_hearing_date_changes(run, page=1):
         else:
             lines.append(f"No changes on page {page}. This import recorded {total:,} changes.")
     if page > 1:
-        lines.append(f"Previous page: /schedule dates {page - 1} · Start over: /schedule dates")
+        lines.append(f"Previous page: /schedule dates {page - 1} {run['run_id']}")
     if run["has_more"] and page < 9999:
-        lines.append(f"Next page: /schedule dates {page + 1}")
+        lines.append(f"Next page: /schedule dates {page + 1} {run['run_id']}")
+    if run_id:
+        lines.append("Latest import: /schedule dates")
     lines.extend(["", "These are changes in the eCourts backup. Check the office case record before acting on them."])
     return "\n".join(lines)
 
@@ -235,13 +239,20 @@ async def schedule_status(update, context):
         await message.reply_text(await _source_status())
         return
     if args[:1] == ["dates"]:
-        if len(args) > 2 or (len(args) == 2 and not re.fullmatch(r"[1-9][0-9]{0,3}", args[1])):
-            await message.reply_text("Use /schedule dates or /schedule dates followed by a page number (1–9999).")
+        if (
+            len(args) > 3
+            or (len(args) >= 2 and not re.fullmatch(r"[1-9][0-9]{0,3}", args[1]))
+            or (len(args) == 3 and (
+                not re.fullmatch(r"[1-9][0-9]{0,18}", args[2]) or int(args[2]) > 2**63 - 1
+            ))
+        ):
+            await message.reply_text("Use /schedule dates or /schedule dates PAGE with the optional import number shown by the bot.")
             return
-        page = int(args[1]) if len(args) == 2 else 1
+        page = int(args[1]) if len(args) >= 2 else 1
+        run_id = int(args[2]) if len(args) == 3 else None
         try:
-            run = await asyncio.to_thread(latest_scheduled_hearing_date_changes, page)
-            text = _render_hearing_date_changes(run, page)
+            run = await asyncio.to_thread(latest_scheduled_hearing_date_changes, page, run_id)
+            text = _render_hearing_date_changes(run, page, run_id)
         except Exception:
             logger.warning("Could not read eCourts hearing date changes")
             text = "eCourts next hearing date changes · history unavailable"
