@@ -255,7 +255,10 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
         failed = datetime(2026, 12, 21, 4, 36, tzinfo=timezone.utc)
         success = datetime(2026, 12, 20, 4, 35, tzinfo=timezone.utc)
         runs = [
-            {"status": "FAILED", "finished_at": failed, "error_message": "private error"},
+            {
+                "status": "FAILED", "finished_at": failed, "last_success_at": success,
+                "error_message": "private error",
+            },
             {
                 "status": "SUCCESS", "finished_at": success, "district_count": 1523,
                 "high_court_count": 7, "matched_count": 280, "conflict_count": 0,
@@ -270,6 +273,10 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
             await schedule_status.schedule_status(update, SimpleNamespace(args=["imports"], job_queue=None))
         text = message.reply_text.call_args.args[0]
         self.assertIn(
+            "⚠️ The latest scheduled import failed.\nLast successful scheduled import: 20 Dec 2026, 10:05 AM IST",
+            text,
+        )
+        self.assertIn(
             "• Failed · 21 Dec 2026, 10:06 AM IST\n\n• Successful · 20 Dec 2026, 10:05 AM IST",
             text,
         )
@@ -279,6 +286,22 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(text.count("Review hearing dates:"), 1)
         self.assertIn("Review hearing dates: /schedule dates 1 42", text)
         self.assertNotIn("private error", text)
+
+    def test_import_history_flags_unfinished_latest_and_latest_conflicts(self):
+        now = datetime(2026, 12, 21, 4, 35, tzinfo=timezone.utc)
+        running = {"status": "RUNNING", "started_at": now, "last_success_at": None}
+        text = schedule_status._render_import_history([running])
+        self.assertIn("latest scheduled import has no recorded finish", text)
+        self.assertIn("Last successful scheduled import: none recorded", text)
+        success = {
+            "status": "SUCCESS", "finished_at": now, "district_count": 1523,
+            "high_court_count": 7, "matched_count": 280, "conflict_count": 2,
+            "changed_cases": 0, "next_hearing_date_changes": 0, "run_id": 42,
+        }
+        text = schedule_status._render_import_history([success])
+        self.assertIn("⚠️ Latest import: 2 reconciliation conflicts", text)
+        text = schedule_status._render_import_history([{**success, "conflict_count": 0}, success])
+        self.assertNotIn("⚠️", text)
 
     async def test_database_failure_keeps_upcoming_times_visible(self):
         message = SimpleNamespace(reply_text=AsyncMock())

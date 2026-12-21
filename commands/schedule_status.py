@@ -146,6 +146,23 @@ def _render_import_history(runs):
     lines = ["eCourts Drive import · recent scheduled attempts"]
     if not runs:
         lines.extend(["", "No scheduled attempts recorded."])
+        return "\n".join(lines)
+
+    latest = runs[0]
+    if latest["status"] in {"FAILED", "RUNNING"}:
+        notice = (
+            "The latest scheduled import failed."
+            if latest["status"] == "FAILED"
+            else "The latest scheduled import has no recorded finish."
+        )
+        last_success = latest["last_success_at"]
+        last_success_label = _run_time(last_success) if last_success else "none recorded"
+        lines.extend(["", f"⚠️ {notice}", f"Last successful scheduled import: {last_success_label}"])
+    elif latest["status"] == "SUCCESS" and latest["conflict_count"] > 0:
+        conflicts = latest["conflict_count"]
+        label = "conflict" if conflicts == 1 else "conflicts"
+        lines.extend(["", f"⚠️ Latest import: {conflicts:,} reconciliation {label}. Check office records."])
+
     for run in runs:
         result, *details = _sync_result_lines(run)
         lines.extend(["", f"• {result}", *details])
