@@ -149,6 +149,8 @@ def _render_import_history(runs):
     for run in runs:
         result, *details = _sync_result_lines(run)
         lines.extend(["", f"• {result}", *details])
+        if run["status"] == "SUCCESS" and run["next_hearing_date_changes"] > 0:
+            lines.append(f"Review hearing dates: /schedule dates 1 {run['run_id']}")
     return "\n".join(lines)
 
 

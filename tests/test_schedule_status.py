@@ -259,9 +259,10 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
             {
                 "status": "SUCCESS", "finished_at": success, "district_count": 1523,
                 "high_court_count": 7, "matched_count": 280, "conflict_count": 0,
-                "changed_cases": 4, "next_hearing_date_changes": 2,
+                "changed_cases": 4, "next_hearing_date_changes": 2, "run_id": 42,
             },
         ]
+        runs.append({**runs[-1], "changed_cases": 0, "next_hearing_date_changes": 0, "run_id": 41})
         with (
             patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level="admin")),
             patch.object(schedule_status, "recent_scheduled_backup_runs", return_value=runs),
@@ -273,8 +274,10 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
             text,
         )
         self.assertIn("Reconciliation: 280 matched · 0 conflicts", text)
-        self.assertEqual(text.count("Recorded changes:"), 1)
+        self.assertEqual(text.count("Recorded changes:"), 2)
         self.assertIn("Recorded changes: 4 cases · 2 next hearing date changes", text)
+        self.assertEqual(text.count("Review hearing dates:"), 1)
+        self.assertIn("Review hearing dates: /schedule dates 1 42", text)
         self.assertNotIn("private error", text)
 
     async def test_database_failure_keeps_upcoming_times_visible(self):
@@ -322,7 +325,7 @@ class ScheduledBackupRunTests(unittest.TestCase):
     def test_reader_uses_a_read_only_session_and_excludes_manual_runs(self):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
-        cur.fetchall.return_value = [("SUCCESS", "start", "end", "end", 1515, 7, 271, 0, 4, 2)]
+        cur.fetchall.return_value = [("SUCCESS", "start", "end", "end", 1515, 7, 271, 0, 4, 2, 42)]
         with patch.object(ecourts, "_conn", return_value=conn):
             run = ecourts.latest_scheduled_backup_run()
         self.assertEqual(run["last_success_at"], "end")
@@ -344,12 +347,13 @@ class ScheduledBackupRunTests(unittest.TestCase):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
         cur.fetchall.return_value = [
-            ("FAILED", "new start", "new finish", "previous finish", 0, 0, 0, 0, None, None),
-            ("SUCCESS", "previous start", "previous finish", "previous finish", 1515, 7, 271, 0, 0, 0),
+            ("FAILED", "new start", "new finish", "previous finish", 0, 0, 0, 0, None, None, 43),
+            ("SUCCESS", "previous start", "previous finish", "previous finish", 1515, 7, 271, 0, 0, 0, 42),
         ]
         with patch.object(ecourts, "_conn", return_value=conn):
             runs = ecourts.recent_scheduled_backup_runs()
         self.assertEqual([run["status"] for run in runs], ["FAILED", "SUCCESS"])
+        self.assertEqual([run["run_id"] for run in runs], [43, 42])
         query, params = cur.execute.call_args.args
         self.assertEqual(params, (5,))
         self.assertIn("ORDER BY id DESC", query)
