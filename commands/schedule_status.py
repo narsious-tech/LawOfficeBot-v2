@@ -158,6 +158,8 @@ def _render_import_history(runs):
         last_success = latest["last_success_at"]
         last_success_label = _run_time(last_success) if last_success else "none recorded"
         lines.extend(["", f"⚠️ {notice}", f"Last successful scheduled import: {last_success_label}"])
+        if latest["status"] == "FAILED" and latest.get("failure_hint"):
+            lines.append(f"Next check: {latest['failure_hint']}")
     elif latest["status"] == "SUCCESS" and latest["conflict_count"] > 0:
         conflicts = latest["conflict_count"]
         label = "conflict" if conflicts == 1 else "conflicts"

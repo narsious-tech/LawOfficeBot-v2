@@ -257,7 +257,7 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
         runs = [
             {
                 "status": "FAILED", "finished_at": failed, "last_success_at": success,
-                "error_message": "private error",
+                "error_message": "private error", "failure_hint": "Check the backup files.",
             },
             {
                 "status": "SUCCESS", "finished_at": success, "district_count": 1523,
@@ -286,6 +286,7 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(text.count("Review hearing dates:"), 1)
         self.assertIn("Review hearing dates: /schedule dates 1 42", text)
         self.assertNotIn("private error", text)
+        self.assertIn("Next check: Check the backup files.", text)
 
     def test_import_history_flags_unfinished_latest_and_latest_conflicts(self):
         now = datetime(2026, 12, 21, 4, 35, tzinfo=timezone.utc)
@@ -348,7 +349,7 @@ class ScheduledBackupRunTests(unittest.TestCase):
     def test_reader_uses_a_read_only_session_and_excludes_manual_runs(self):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
-        cur.fetchall.return_value = [("SUCCESS", "start", "end", "end", 1515, 7, 271, 0, 4, 2, 42)]
+        cur.fetchall.return_value = [("SUCCESS", "start", "end", "end", 1515, 7, 271, 0, 4, 2, 42, None)]
         with patch.object(ecourts, "_conn", return_value=conn):
             run = ecourts.latest_scheduled_backup_run()
         self.assertEqual(run["last_success_at"], "end")
@@ -370,18 +371,30 @@ class ScheduledBackupRunTests(unittest.TestCase):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
         cur.fetchall.return_value = [
-            ("FAILED", "new start", "new finish", "previous finish", 0, 0, 0, 0, None, None, 43),
-            ("SUCCESS", "previous start", "previous finish", "previous finish", 1515, 7, 271, 0, 0, 0, 42),
+            ("FAILED", "new start", "new finish", "previous finish", 0, 0, 0, 0, None, None, 43,
+             "HttpError: private file URL"),
+            ("SUCCESS", "previous start", "previous finish", "previous finish", 1515, 7, 271, 0, 0, 0, 42, None),
         ]
         with patch.object(ecourts, "_conn", return_value=conn):
             runs = ecourts.recent_scheduled_backup_runs()
         self.assertEqual([run["status"] for run in runs], ["FAILED", "SUCCESS"])
         self.assertEqual([run["run_id"] for run in runs], [43, 42])
+        self.assertIn("/schedule sources", runs[0]["failure_hint"])
+        self.assertNotIn("private file URL", repr(runs))
+        self.assertNotIn("failure_hint", runs[1])
         query, params = cur.execute.call_args.args
         self.assertEqual(params, (5,))
         self.assertIn("ORDER BY id DESC", query)
         self.assertIn("WHERE triggered_by IS NULL", query)
         conn.set_session.assert_called_once_with(readonly=True)
+
+    def test_failure_hint_distinguishes_bad_exports_from_unknown_errors(self):
+        self.assertIn("valid eCourts backup exports", ecourts._scheduled_import_failure_hint("JSONDecodeError: payload"))
+        for error in (None, "OperationalError: private database URL"):
+            with self.subTest(error=error):
+                hint = ecourts._scheduled_import_failure_hint(error)
+                self.assertIn("Railway deploy logs", hint)
+                self.assertNotIn("private database URL", hint)
 
     def test_reader_handles_absent_history_table_without_creating_it(self):
         conn = MagicMock()

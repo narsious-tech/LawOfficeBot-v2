@@ -1487,6 +1487,19 @@ def recent_scheduled_backup_runs() -> list[dict[str, Any]]:
     return _scheduled_backup_runs(5)
 
 
+def _scheduled_import_failure_hint(error: str | None) -> str:
+    """Translate known errors into fixed guidance without exposing exception text."""
+    error = error or ""
+    kind, _, _ = error.partition(":")
+    if error == "RuntimeError: Google Drive is not connected." or kind in {"HttpError", "RefreshError"}:
+        return "Check the Google Drive connection and access to the backup files. Try /schedule sources."
+    if kind in {"JSONDecodeError", "UnicodeDecodeError"} or error == (
+        "ValueError: eCourts backup must contain a JSON list."
+    ):
+        return "Check that the configured Drive files are valid eCourts backup exports."
+    return "Check the bot’s Railway deploy logs near the failed import time."
+
+
 def _scheduled_backup_runs(limit: int) -> list[dict[str, Any]]:
     conn = _conn()
     try:
@@ -1497,7 +1510,8 @@ def _scheduled_backup_runs(limit: int) -> list[dict[str, Any]]:
             cur.execute("""
                 WITH recent AS (
                     SELECT id, status, started_at, finished_at,
-                           district_count, high_court_count, matched_count, conflict_count
+                           district_count, high_court_count, matched_count, conflict_count,
+                           CASE WHEN status = 'FAILED' THEN error_message END AS failure_error
                     FROM ecourts_backup_sync_runs
                     WHERE triggered_by IS NULL
                     ORDER BY id DESC
@@ -1512,7 +1526,8 @@ def _scheduled_backup_runs(limit: int) -> list[dict[str, Any]]:
                     LIMIT 1
                 ), recent.district_count, recent.high_court_count,
                    recent.matched_count, recent.conflict_count,
-                   changes.changed_cases, changes.next_hearing_date_changes, recent.id
+                   changes.changed_cases, changes.next_hearing_date_changes, recent.id,
+                   recent.failure_error
                 FROM recent
                 LEFT JOIN LATERAL (
                     SELECT COUNT(DISTINCT cino) AS changed_cases,
@@ -1534,7 +1549,13 @@ def _scheduled_backup_runs(limit: int) -> list[dict[str, Any]]:
         "district_count", "high_court_count", "matched_count", "conflict_count",
         "changed_cases", "next_hearing_date_changes", "run_id",
     )
-    return [dict(zip(columns, row)) for row in rows]
+    runs = []
+    for row in rows:
+        run = dict(zip(columns, row[:-1]))
+        if run["status"] == "FAILED":
+            run["failure_hint"] = _scheduled_import_failure_hint(row[-1])
+        runs.append(run)
+    return runs
 
 
 def ecourts_operations_summary() -> dict[str, Any]:
