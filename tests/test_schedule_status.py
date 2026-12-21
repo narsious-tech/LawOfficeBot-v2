@@ -155,6 +155,38 @@ class ScheduleStatusTests(unittest.IsolatedAsyncioTestCase):
     def test_admin_gate_applies_to_the_typed_command(self):
         self.assertEqual(required_level_for_command("/schedule"), "admin")
 
+    async def test_sources_shows_drive_metadata_separately_from_import_history(self):
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(type="private"),
+            effective_user=SimpleNamespace(id=100),
+            effective_message=message,
+        )
+        drive = Mock()
+        files = drive.files.return_value
+        files.get.return_value.execute.side_effect = [
+            {"modifiedTime": "2026-12-16T04:15:00Z"},
+            {"modifiedTime": "2026-12-20T03:00:00Z", "trashed": True},
+        ]
+        latest = {"last_success_at": datetime(2026, 12, 20, 4, 35, tzinfo=timezone.utc)}
+        with (
+            patch.object(ecourts, "get_drive_service", return_value=drive),
+            patch.object(ecourts, "DISTRICT_BACKUP_ID", "test-district"),
+            patch.object(ecourts, "HIGH_COURT_BACKUP_ID", "test-high"),
+            patch.object(schedule_status, "resolve_identity", return_value=SimpleNamespace(level="admin")),
+            patch.object(schedule_status, "latest_scheduled_backup_run", return_value=latest),
+        ):
+            await schedule_status.schedule_status(update, SimpleNamespace(args=["sources"]))
+        text = message.reply_text.call_args.args[0]
+        self.assertIn("District Court backup last modified: 16 Dec 2026, 09:45 AM IST", text)
+        self.assertIn("High Court backup last modified: time unavailable", text)
+        self.assertIn("Last successful scheduled import: 20 Dec 2026, 10:05 AM IST", text)
+        self.assertEqual(files.get.call_count, 2)
+        files.get.assert_any_call(
+            fileId="test-district", fields="modifiedTime,trashed", supportsAllDrives=True,
+        )
+        files.get_media.assert_not_called()
+
     async def test_dates_command_shows_backup_changes_without_running_jobs(self):
         message = SimpleNamespace(reply_text=AsyncMock())
         update = SimpleNamespace(
