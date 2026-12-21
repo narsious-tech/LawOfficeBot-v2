@@ -984,6 +984,7 @@ def list_ecourts_changes(
 def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | None:
     """Read a page of next-date changes from the latest scheduled attempt."""
     page_size = 20
+    offset = (page - 1) * page_size
     conn = _conn()
     try:
         conn.set_session(readonly=True)
@@ -991,6 +992,11 @@ def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | Non
             cur.execute("SET LOCAL statement_timeout = '2s'")
             cur.execute("""
                 SELECT run.status, run.started_at, run.finished_at,
+                       (
+                           SELECT COUNT(*) FROM ecourts_case_changes
+                           WHERE sync_run_id = run.id AND run.status = 'SUCCESS'
+                                 AND field_name = 'next_hearing_date'
+                       ) AS total_changes,
                        change.cino, change.display_case_number, change.old_value, change.new_value
                 FROM (
                     SELECT id, status, started_at, finished_at
@@ -1009,7 +1015,7 @@ def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | Non
                     OFFSET %s
                 ) AS change ON TRUE
                 ORDER BY change.cino
-            """, (page_size + 1, (page - 1) * page_size))
+            """, (page_size, offset))
             rows = cur.fetchall()
     except psycopg2.errors.UndefinedTable:
         return None
@@ -1018,15 +1024,16 @@ def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | Non
 
     if not rows:
         return None
-    status, started_at, finished_at, *_ = rows[0]
+    status, started_at, finished_at, total_changes, *_ = rows[0]
     changes = [
         {"cino": cino, "case_number": case_number, "before": before, "after": after}
-        for _, _, _, cino, case_number, before, after in rows[:page_size]
+        for _, _, _, _, cino, case_number, before, after in rows
         if cino is not None
     ]
     return {
         "status": status, "started_at": started_at, "finished_at": finished_at,
-        "changes": changes, "has_more": len(rows) > page_size,
+        "changes": changes, "total_changes": total_changes, "offset": offset,
+        "has_more": offset + len(changes) < total_changes,
     }
 
 

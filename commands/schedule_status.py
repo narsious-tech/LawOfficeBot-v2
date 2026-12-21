@@ -164,18 +164,21 @@ def _render_hearing_date_changes(run, page=1):
         return " ".join((value or "").split())[:limit] or fallback
 
     lines.extend([f"Successful · {_run_time(run['finished_at'])}", ""])
+    total = run["total_changes"]
     if run["changes"]:
-        lines.append(f"Page {page}")
+        start = run["offset"] + 1
+        end = run["offset"] + len(run["changes"])
+        lines.append(f"Page {page} · Showing {start:,}–{end:,} of {total:,} changes")
     for item in run["changes"]:
         case = short(item["case_number"], 64, item["cino"])
         before = short(item["before"], 20, "Not recorded")
         after = short(item["after"], 20, "Not recorded")
         lines.append(f"• {case}: {before} → {after}")
     if not run["changes"]:
-        if page == 1:
+        if not total:
             lines.append("No next hearing date changes recorded for this import.")
         else:
-            lines.append("No more next hearing date changes on this page.")
+            lines.append(f"No changes on page {page}. This import recorded {total:,} changes.")
     if page > 1:
         lines.append(f"Previous page: /schedule dates {page - 1} · Start over: /schedule dates")
     if run["has_more"] and page < 9999:
