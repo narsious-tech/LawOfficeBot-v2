@@ -981,8 +981,8 @@ def list_ecourts_changes(
         conn.close()
 
 
-def latest_scheduled_hearing_date_changes() -> dict[str, Any] | None:
-    """Read up to 20 next-date changes from the latest scheduled attempt."""
+def latest_scheduled_hearing_date_changes(page: int = 1) -> dict[str, Any] | None:
+    """Read a page of next-date changes from the latest scheduled attempt."""
     page_size = 20
     conn = _conn()
     try:
@@ -1006,9 +1006,10 @@ def latest_scheduled_hearing_date_changes() -> dict[str, Any] | None:
                           AND field_name = 'next_hearing_date'
                     ORDER BY cino
                     LIMIT %s
+                    OFFSET %s
                 ) AS change ON TRUE
                 ORDER BY change.cino
-            """, (page_size + 1,))
+            """, (page_size + 1, (page - 1) * page_size))
             rows = cur.fetchall()
     except psycopg2.errors.UndefinedTable:
         return None

@@ -152,7 +152,7 @@ def _render_import_history(runs):
     return "\n".join(lines)
 
 
-def _render_hearing_date_changes(run):
+def _render_hearing_date_changes(run, page=1):
     lines = ["eCourts next hearing date changes · latest scheduled attempt"]
     if run is None:
         return "\n".join([*lines, "", "No scheduled attempts recorded."])
@@ -164,15 +164,22 @@ def _render_hearing_date_changes(run):
         return " ".join((value or "").split())[:limit] or fallback
 
     lines.extend([f"Successful · {_run_time(run['finished_at'])}", ""])
+    if run["changes"]:
+        lines.append(f"Page {page}")
     for item in run["changes"]:
         case = short(item["case_number"], 64, item["cino"])
         before = short(item["before"], 20, "Not recorded")
         after = short(item["after"], 20, "Not recorded")
         lines.append(f"• {case}: {before} → {after}")
-    if run["has_more"]:
-        lines.append("Showing the first 20 changes.")
     if not run["changes"]:
-        lines.append("No next hearing date changes recorded for this import.")
+        if page == 1:
+            lines.append("No next hearing date changes recorded for this import.")
+        else:
+            lines.append("No more next hearing date changes on this page.")
+    if page > 1:
+        lines.append(f"Previous page: /schedule dates {page - 1} · Start over: /schedule dates")
+    if run["has_more"] and page < 9999:
+        lines.append(f"Next page: /schedule dates {page + 1}")
     lines.extend(["", "These are changes in the eCourts backup. Check the office case record before acting on them."])
     return "\n".join(lines)
 
@@ -224,10 +231,14 @@ async def schedule_status(update, context):
     if args == ["sources"]:
         await message.reply_text(await _source_status())
         return
-    if args == ["dates"]:
+    if args[:1] == ["dates"]:
+        if len(args) > 2 or (len(args) == 2 and not re.fullmatch(r"[1-9][0-9]{0,3}", args[1])):
+            await message.reply_text("Use /schedule dates or /schedule dates followed by a page number (1–9999).")
+            return
+        page = int(args[1]) if len(args) == 2 else 1
         try:
-            run = await asyncio.to_thread(latest_scheduled_hearing_date_changes)
-            text = _render_hearing_date_changes(run)
+            run = await asyncio.to_thread(latest_scheduled_hearing_date_changes, page)
+            text = _render_hearing_date_changes(run, page)
         except Exception:
             logger.warning("Could not read eCourts hearing date changes")
             text = "eCourts next hearing date changes · history unavailable"
