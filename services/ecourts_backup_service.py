@@ -1512,7 +1512,7 @@ def _scheduled_backup_runs(limit: int) -> list[dict[str, Any]]:
                     LIMIT 1
                 ), recent.district_count, recent.high_court_count,
                    recent.matched_count, recent.conflict_count,
-                   changes.changed_cases, changes.next_hearing_date_changes
+                   changes.changed_cases, changes.next_hearing_date_changes, recent.id
                 FROM recent
                 LEFT JOIN LATERAL (
                     SELECT COUNT(DISTINCT cino) AS changed_cases,
@@ -1532,7 +1532,7 @@ def _scheduled_backup_runs(limit: int) -> list[dict[str, Any]]:
     columns = (
         "status", "started_at", "finished_at", "last_success_at",
         "district_count", "high_court_count", "matched_count", "conflict_count",
-        "changed_cases", "next_hearing_date_changes",
+        "changed_cases", "next_hearing_date_changes", "run_id",
     )
     return [dict(zip(columns, row)) for row in rows]
 
