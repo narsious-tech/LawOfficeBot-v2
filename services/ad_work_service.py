@@ -13,6 +13,11 @@ import re
 from bs4 import BeautifulSoup
 
 
+def lock_work_assignments(cursor) -> None:
+    """Serialize local assignments from the same Advocate Diaries work feed."""
+    cursor.execute("SELECT pg_advisory_xact_lock(847521, 2)")
+
+
 @dataclass(frozen=True, slots=True)
 class AdvocateWork:
     work_id: str | None

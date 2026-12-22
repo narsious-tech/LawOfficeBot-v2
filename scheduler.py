@@ -104,6 +104,12 @@ def register_scheduler(
         daily("hearing_reminder_generation_job", "hearing_reminder_generation", 8, 30),
     )
 
+    if os.getenv("AD_WORK_AUTO_ASSIGN_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+        jobs += (repeating(
+            "advocate_diaries_work_assignment_job", "advocate_diaries_work_assignment",
+            _poll_interval("AD_WORK_AUTO_ASSIGN_MINUTES", 30, 900, unit=60), first=120,
+        ),)
+
     missing = [callback for callback, _, _ in jobs if not callable(callbacks.get(callback))]
     if missing:
         raise SchedulerRegistrationError(f"Scheduled callbacks missing: {', '.join(missing)}")

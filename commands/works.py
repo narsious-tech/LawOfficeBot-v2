@@ -6,7 +6,7 @@ import psycopg2
 from datetime import datetime
 from config import DATABASE_URL
 from advocate_web import AdvocateWeb
-from services.ad_work_service import fetch_works
+from services.ad_work_service import fetch_works, lock_work_assignments
 from services.activity_logger import (
     log_activity,
     log_activity_with_cursor,
@@ -346,6 +346,7 @@ async def assignwork(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         assigned_items = []
 
+        lock_work_assignments(cur)
         for number, item in valid_items:
             work_id = item.get("work_id")
 

@@ -59,6 +59,16 @@ class SchedulerTests(unittest.TestCase):
             time=self.custom_morning_time,
         )
 
+    def test_work_assignment_job_is_opt_in_and_has_a_minimum_interval(self):
+        self.register()
+        self.assertFalse(any(c.kwargs["name"] == "advocate_diaries_work_assignment"
+                             for c in self.queue.run_repeating.call_args_list))
+        self.register({"AD_WORK_AUTO_ASSIGN_ENABLED": "true", "AD_WORK_AUTO_ASSIGN_MINUTES": "1"})
+        self.queue.run_repeating.assert_any_call(
+            self.callbacks["advocate_diaries_work_assignment_job"],
+            name="advocate_diaries_work_assignment", interval=900, first=120,
+        )
+
     def test_weekend_jobs_have_no_weekday_trigger(self):
         queue = JobQueue()
         register_scheduler(
