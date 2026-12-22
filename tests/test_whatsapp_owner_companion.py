@@ -1,5 +1,6 @@
 """Owner authorization and office-wide replies for WhatsApp."""
 import os
+from datetime import date
 import sys
 import types
 import unittest
@@ -27,6 +28,7 @@ cloud.send_text_message = lambda phone, text: {"provider_message_id": "wamid.tes
 sys.modules["services.whatsapp_cloud"] = cloud
 
 from services.whatsapp_owner_companion import (  # noqa: E402
+    _deadline_date,
     _owner_attendance,
     _owner_overview,
     _owner_work,
@@ -35,6 +37,12 @@ from services.whatsapp_owner_companion import (  # noqa: E402
     link_owner_phone,
     match_tagged_staff,
 )
+
+
+class OwnerDeadlineImportTests(unittest.TestCase):
+    def test_owner_desk_imports_and_parses_legacy_deadlines(self):
+        self.assertEqual(_deadline_date("22-12-2026"), date(2026, 12, 22))
+        self.assertIsNone(_deadline_date("Not fixed"))
 
 
 class Cursor:
