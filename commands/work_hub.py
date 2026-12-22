@@ -46,8 +46,9 @@ async def _show_pending(message, user_id, view, page, *, staff_filter=None):
             _load_pending, user_id, office_wide=office_wide, page=page, overlaps_only=view == "review",
             staff_filter=staff_filter,
         )
-    except psycopg2.Error:
-        logger.warning("Could not load unified Work queue")
+    except psycopg2.Error as exc:
+        logger.warning("Could not load unified Work queue: %s (SQLSTATE %s)",
+                       type(exc).__name__, getattr(exc, "pgcode", None) or "unavailable")
         await message.reply_text("The Work queue is unavailable. Try again shortly.")
         return
     if rows is None:
