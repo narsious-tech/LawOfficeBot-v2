@@ -38,7 +38,7 @@ class MenuItem:
 CATEGORIES = {
     "court": ("⚖️", "Court Operations"),
     "cases": ("📂", "Cases & Clients"),
-    "work": ("✅", "Tasks & Works"),
+    "work": ("✅", "Work"),
     "documents": ("📁", "Files & Drive"),
     "staff": ("👥", "Staff & Attendance"),
     "accounts": ("💰", "Accounts"),
@@ -82,11 +82,8 @@ ITEMS = (
 
     # Work
     MenuItem("mydashboard", "👤 My Dashboard", "mydashboard", "Personal workload dashboard.", "work"),
-    MenuItem("mytasks", "☑️ My Tasks", "mytasks", "Your pending tasks.", "work"),
-    MenuItem("myworks", "📋 My Works", "myworks", "Your assigned works.", "work"),
-    MenuItem("workboard", "📊 Work Board", "workboard", "Office work overview.", "work", "supervisor"),
-    MenuItem("pendingtasks", "⏳ Pending Tasks", "pendingtasks", "Staff-wise pending tasks.", "work", "supervisor"),
-    MenuItem("assigntask", "➕ Assign Task", "assigntask", "Create and assign a task.", "work", "supervisor", False, "/assigntask STAFF TASK | DD-MM-YYYY 6:00 PM"),
+    MenuItem("work", "📋 Work", "work", "Your work and the office work queue.", "work"),
+    MenuItem("assigntask", "➕ Create Office Work", "assigntask", "Create and assign work that was not entered in Advocate Diaries.", "work", "supervisor", False, "/assigntask STAFF TASK | DD-MM-YYYY 6:00 PM"),
     MenuItem("workcontrol", "🧑‍💼 Work Control", "workcontrol", "Assignment control and reconciliation.", "work", "supervisor"),
 
     # Documents

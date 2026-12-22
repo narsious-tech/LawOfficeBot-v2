@@ -18,7 +18,7 @@ PUBLIC_COMMANDS = {
 SUPERVISOR_COMMANDS = {
     "newcase", "pendingfees", "balance", "addpayment", "closecase", "addnote",
     "pendingtasks", "assignresponsibility", "workboard", "workcontrol",
-    "reconcileassignments", "works", "work", "assignwork", "completework",
+    "reconcileassignments", "works", "assignwork", "completework",
     "stafftasks", "assigntask", "reassigntask", "reassignhistory",
     "reopentask", "reopenhistory", "setpriority", "welcomeclient",
     "sendnewcase", "newcasewelcome", "newcaseinfo", "sendcasestatus",
