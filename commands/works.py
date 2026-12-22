@@ -14,6 +14,10 @@ from services.activity_logger import (
 
 web = AdvocateWeb()
 
+
+def _fetch_unassigned_source():
+    return fetch_works(AdvocateWeb(), "pending")
+
 PRIORITY_ICONS = {
     "URGENT": "🔴",
     "HIGH": "🟠",
@@ -113,24 +117,32 @@ def load_active_work_assignees(records):
         if conn is not None:
             conn.close()
 
-async def works(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def works(update: Update, context: ContextTypes.DEFAULT_TYPE, *, unassigned_only=False):
     status = "pending"
-    if context.args:
+    assignment_map = "unassigned_works_map" if unassigned_only else "works_map"
+    if unassigned_only:
+        context.user_data[assignment_map] = {}
+    if context.args and not unassigned_only:
         requested = context.args[0].strip().lower()
         if requested in {"pending", "completed"}:
             status = requested
 
-    records, status_code = fetch_works(web, status)
+    if unassigned_only:
+        records, status_code = await asyncio.to_thread(_fetch_unassigned_source)
+    else:
+        records, status_code = fetch_works(web, status)
     if status_code != 200:
         await update.effective_message.reply_text(
             f"❌ Unable to fetch works. Status: {status_code}"
         )
         return
 
-    from services.ad_work_case_repair import repair_work_case_details
-    repair_result = await asyncio.to_thread(repair_work_case_details, records)
-    context.user_data["works_map"] = {}
-    message = f"📋 WORKS - {status.upper()}\n\n"
+    repair_result = {}
+    if not unassigned_only:
+        from services.ad_work_case_repair import repair_work_case_details
+        repair_result = await asyncio.to_thread(repair_work_case_details, records)
+    context.user_data[assignment_map] = {}
+    message = "📋 UNASSIGNED WORK\n\n" if unassigned_only else f"📋 WORKS - {status.upper()}\n\n"
     if repair_result.get("updated"):
         message += f"🔧 Case details restored for {repair_result['updated']} existing task(s).\n\n"
 
@@ -140,9 +152,21 @@ async def works(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    assignees_by_work_id, assignment_error = load_active_work_assignees(
-        records
+    assignees_by_work_id, assignment_error = await asyncio.to_thread(
+        load_active_work_assignees, records,
     )
+    if unassigned_only:
+        if assignment_error:
+            await update.effective_message.reply_text("Could not verify staff assignments. Try /work unassigned again.")
+            return
+        unknown = sum(not record.work_id for record in records)
+        records = [record for record in records
+                   if record.work_id and not assignees_by_work_id.get(str(record.work_id))]
+        if unknown:
+            message += f"Could not verify assignment for {unknown} item(s) without a Work ID. See /works pending.\n\n"
+        if not records:
+            await update.effective_message.reply_text(message + "No unassigned items with a verified Work ID.")
+            return
 
     for index, record in enumerate(records, start=1):
         assigned_to = assignees_by_work_id.get(
@@ -161,7 +185,7 @@ async def works(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"📝 Work: {record.description}\n"
             f"👥 Assigned to: {assignment_label}"
         )
-        context.user_data["works_map"][str(index)] = {
+        context.user_data[assignment_map][str(index)] = {
             "details": full_item,
             "work_id": record.work_id,
             "client": record.client,
@@ -180,6 +204,12 @@ async def works(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"👥 Assigned to: {assignment_label}\n\n"
         )
 
+    if unassigned_only:
+        message += (f"Unassigned items: {len(records)}\n\n"
+                    "Details: /work item NUMBER\n"
+                    "Assign: /work assign STAFF NUMBER...")
+        await send_long_reply(update, message)
+        return
     message += (
         f"Total unique Works: {len(records)}\n\n"
         "For full details: /work number\n"
@@ -190,17 +220,24 @@ async def works(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def work(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from commands.work_hub import work_command
+    await work_command(update, context)
+
+
+async def work_details(update: Update, context: ContextTypes.DEFAULT_TYPE, *, map_key="works_map"):
     if not context.args:
         await update.effective_message.reply_text("Usage: /work number")
         return
 
     key = context.args[0]
-    works_map = context.user_data.get("works_map", {})
+    works_map = context.user_data.get(map_key, {})
 
     item = works_map.get(key)
 
     if not item:
         await update.effective_message.reply_text(
+            "Invalid number. First run /work unassigned, then use /work item NUMBER."
+            if map_key == "unassigned_works_map" else
             "Invalid number. First run /works, then use /work number."
         )
         return
@@ -264,7 +301,7 @@ async def completework(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"❌ Unable to complete work. Status: {response.status_code}"
         )
 
-async def assignwork(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def assignwork(update: Update, context: ContextTypes.DEFAULT_TYPE, *, map_key="works_map"):
     if len(context.args) < 2:
         await update.effective_message.reply_text(
             "Usage:\n"
@@ -277,12 +314,14 @@ async def assignwork(update: Update, context: ContextTypes.DEFAULT_TYPE):
     staff_name = context.args[0]
     work_numbers = context.args[1:]
 
-    works_map = context.user_data.get("works_map", {})
+    works_map = context.user_data.get(map_key, {})
 
     if not works_map:
         await update.effective_message.reply_text(
             "❌ Works list not loaded.\n\n"
-            "First run /works and then assign the required Work numbers."
+            "First run /work unassigned and then assign the required Work numbers."
+            if map_key == "unassigned_works_map" else
+            "❌ Works list not loaded. First run /works and then assign the required Work numbers."
         )
         return
 

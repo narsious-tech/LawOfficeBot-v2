@@ -12,8 +12,7 @@ from commands.workspace_v13 import caseworkspace13, workspace13_callback
 from commands.files import files
 from commands.home import home
 from commands.work_menu import work_menu, work_menu_callback
-from commands.works import mytasks
-from navigation.menu import get_main_menu_items
+from navigation.menu import LEGACY_WORK_LABELS, get_main_menu_items
 from navigation.router import route_main_menu
 
 
@@ -22,7 +21,6 @@ def register_navigation_handlers(application: Application) -> None:
     callbacks = {
         "cases": caseworkspace13,
         "works": work_menu,
-        "tasks": mytasks,
         "documents": files,
         "attendance": attendance,
     }
@@ -30,7 +28,7 @@ def register_navigation_handlers(application: Application) -> None:
     async def menu_router(update, context):
         await route_main_menu(update, context, callbacks)
 
-    labels = [item.label for item in get_main_menu_items()]
+    labels = [item.label for item in get_main_menu_items()] + list(LEGACY_WORK_LABELS)
     pattern = "^(?:" + "|".join(re.escape(label) for label in labels) + ")$"
 
     application.add_handler(CommandHandler("start", home), group=-1)
