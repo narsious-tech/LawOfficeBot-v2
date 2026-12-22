@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -342,6 +343,18 @@ async def evening_file_checkin_callback(update: Update, context: ContextTypes.DE
     await query.answer("This checklist has been replaced by case-wise file selection.", show_alert=True)
 
 
+@contextmanager
+def _evening_dashboard_stage(stage, target, mode):
+    try:
+        yield
+    except Exception as exc:
+        logger.warning(
+            "EVENING DASHBOARD FAILED: mode=%s court_date=%s stage=%s error_type=%s",
+            mode, target, stage, type(exc).__name__,
+        )
+        raise
+
+
 async def send_evening_dashboard(
     context,
     chat_id=None,
@@ -351,20 +364,28 @@ async def send_evening_dashboard(
 ):
     target = target or _target_date()
     plan_heading = plan_heading or "Tomorrow's court preparation"
-    groups, source = await asyncio.to_thread(fetch_advocate_diaries_cause_groups, target)
+    mode = "manual" if chat_id is not None else "scheduled"
+    with _evening_dashboard_stage("load_cause_list", target, mode):
+        groups, source = await asyncio.to_thread(fetch_advocate_diaries_cause_groups, target)
     original_total = _case_count(groups)
-    from services.judge_leave_service import apply_leave_exclusions
-    groups, excluded_cases, leave_entries = await asyncio.to_thread(
-        apply_leave_exclusions, groups, target
-    )
+    with _evening_dashboard_stage("apply_judge_leave", target, mode):
+        from services.judge_leave_service import apply_leave_exclusions
+        groups, excluded_cases, leave_entries = await asyncio.to_thread(
+            apply_leave_exclusions, groups, target
+        )
     total = _case_count(groups)
-    raw_destination = chat_id or os.getenv("OFFICE_GROUP_CHAT_ID") or os.getenv("PHYSICAL_FILE_GROUP_CHAT_ID")
-    if not raw_destination:
-        raise RuntimeError("OFFICE_GROUP_CHAT_ID or PHYSICAL_FILE_GROUP_CHAT_ID is required")
-    destination = int(raw_destination)
+    with _evening_dashboard_stage("resolve_destination", target, mode):
+        raw_destination = chat_id or os.getenv("OFFICE_GROUP_CHAT_ID") or os.getenv("PHYSICAL_FILE_GROUP_CHAT_ID")
+        if not raw_destination:
+            raise RuntimeError("OFFICE_GROUP_CHAT_ID or PHYSICAL_FILE_GROUP_CHAT_ID is required")
+        destination = int(raw_destination)
 
-    await context.bot.send_message(
-        chat_id=destination,
+    async def post(stage, **message):
+        with _evening_dashboard_stage(stage, target, mode):
+            await context.bot.send_message(chat_id=destination, **message)
+
+    await post(
+        "send_heading",
         text=f"📌 {plan_heading}\n📅 Court date: {target.strftime('%d %b %Y')}",
     )
     text = (
@@ -378,11 +399,11 @@ async def send_evening_dashboard(
         "🌙 EVENING REFLECTION\n"
         f"{daily_quote(datetime.now(IST).date(), 'evening')}"
     )
-    await context.bot.send_message(chat_id=destination, text=text)
+    await post("send_dashboard", text=text)
     if leave_entries:
         leave_names = ", ".join(str(row.get("judge_name") or "-") for row in leave_entries)
-        await context.bot.send_message(
-            chat_id=destination,
+        await post(
+            "send_judge_leave_notice",
             text=(
                 "👨‍⚖️ CONFIRMED JUDGE LEAVE APPLIED\n"
                 f"Judges: {leave_names}\n"
@@ -390,24 +411,31 @@ async def send_evening_dashboard(
                 "Underlying case dates were not changed."
             ),
         )
-    await context.bot.send_message(chat_id=destination, text=_physical_file_text(groups, target))
+    await post("send_file_preparation", text=_physical_file_text(groups, target))
 
     state = _selection_store(context, destination, target)
     state["cases"] = _flatten_cases(groups)
     _apply_auto_selection(state)
-    await context.bot.send_message(
-        chat_id=destination,
+    await post(
+        "send_file_selection",
         text=_selection_text(state, target, 0),
         reply_markup=_selection_keyboard(state, target, 0),
     )
 
+    pdf_status = "sent"
     try:
-        path = await _official_pdf(target)
-        with open(path, "rb") as file_handle:
-            await context.bot.send_document(chat_id=destination, document=file_handle, filename=os.path.basename(path), caption="📎 Official Advocate Diaries cause list attached")
-    except Exception as exc:
-        logger.exception("Official cause-list PDF could not be attached")
-        await context.bot.send_message(chat_id=destination, text=f"⚠️ Official Advocate Diaries PDF could not be attached: {exc}")
+        with _evening_dashboard_stage("fetch_official_pdf", target, mode):
+            path = await _official_pdf(target)
+        with _evening_dashboard_stage("send_official_pdf", target, mode):
+            with open(path, "rb") as file_handle:
+                await context.bot.send_document(
+                    chat_id=destination, document=file_handle, filename=os.path.basename(path),
+                    caption="📎 Official Advocate Diaries cause list attached",
+                )
+    except Exception:
+        pdf_status = "unconfirmed"
+        await post("send_pdf_warning", text="⚠️ The bot could not confirm delivery of the official Advocate Diaries PDF.")
+    print(f"EVENING DASHBOARD COMPLETED: mode={mode} court_date={target} hearings={total} pdf={pdf_status}")
 
 
 async def evening_dashboard_job(context):
