@@ -111,24 +111,19 @@ class WhatsAppStaffCompanionTests(unittest.TestCase):
         self.assertIn("2026-10-10", message)
         self.assertNotIn("⚖️ case_title", message)
 
-    def test_my_work_formats_real_dict_rows_as_values(self):
-        cur = FakeCursor(
-            fetchone_rows=[{"task_table": "tasks"}],
-            fetchall_rows=[[
-                {
-                    "task_id": 7,
-                    "task_text": "Draft reply",
-                    "task_case_number": "CS/3848/2025",
-                    "deadline": None,
-                    "due_at": "2026-10-01",
-                    "case_title": "Ajay Bajaj vs Bittu Bhatia",
-                }
-            ]],
-        )
+    def test_my_work_formats_both_sources_and_separates_hearing_from_due_date(self):
+        common = dict(id=7, overlap=False, case_title="Example v Example",
+                      case_number="CS/3848/2025", due_at=None)
+        cur = FakeCursor(fetchall_rows=[[
+            dict(common, kind="task", title="Draft reply", deadline="01-10-2026",
+                 source_type="advocate_diaries_work"),
+            dict(common, kind="case", title="Prepare papers", deadline="05-10-2026",
+                 source_type="case_work"),
+        ]])
         message = _my_work(cur, "Preet")
-        self.assertIn("#7 · Ajay Bajaj vs Bittu Bhatia", message)
-        self.assertIn("Draft reply", message)
-        self.assertIn("2026-10-01", message)
+        for text in ("[T7] Draft reply", "[C7] Prepare papers", "Example v Example",
+                     "Hearing: 01-10-2026", "Due: 05-10-2026"):
+            self.assertIn(text, message)
 
     def test_office_status_reads_named_counts_and_attendance(self):
         cur = FakeCursor(
@@ -137,14 +132,12 @@ class WhatsAppStaffCompanionTests(unittest.TestCase):
                 {"checkin_time": "09:30", "checkout_time": None},
             ],
             fetchall_rows=[[
-                {"due_at": None, "deadline": "05-05-2025"},
-                {"due_at": "2999-01-01", "deadline": None},
-                {"due_at": None, "deadline": "Not fixed"},
+                {"due_at": None, "deadline": "05-05-2025", "source_type": "case_work"},
+                {"due_at": "2999-01-01", "deadline": None, "source_type": "manual"},
+                {"due_at": None, "deadline": "01-01-2020", "source_type": "advocate_diaries_work"},
             ]],
         )
-        message = _office_status(
-            cur, {"telegram_user_id": 123, "staff_name": "Preet"}
-        )
+        message = _office_status(cur, {"telegram_user_id": 123, "staff_name": "Preet"})
         self.assertIn("Pending work: 3", message)
         self.assertIn("Overdue: 1", message)
         self.assertIn("Present / checked in", message)
@@ -160,10 +153,12 @@ class WhatsAppStaffCompanionTests(unittest.TestCase):
 
     def test_task_picker_contains_private_completion_action(self):
         cur = FakeCursor(fetchall_rows=[[
-            {"id": 17, "task": "Prepare bail reply", "case_number": "CRM-1",
-             "due": "2026-09-27"}
+            {"id": 17, "kind": "task", "title": "Prepare bail reply", "case_number": "CRM-1",
+             "deadline": "2026-09-27", "due_at": None, "source_type": "manual"},
+            {"id": 17, "kind": "case", "title": "Case work", "case_number": "CRM-1"}
         ]])
         rows = _task_picker_rows(cur, "Preet")
+        self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["id"], "staff_task:17")
         self.assertIn("Prepare bail reply", rows[0]["title"])
 

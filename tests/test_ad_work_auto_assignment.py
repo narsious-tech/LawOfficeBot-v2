@@ -27,6 +27,7 @@ class AutoAssignmentTests(unittest.TestCase):
         self.cur.fetchone.side_effect = [(1,), (51,), (52,)]
         with patch.object(assignment, "_resolve_case_floor", side_effect=[("CS/12/2026", 5), ("CS/13/2026", 3)]), \
                 patch.object(assignment, "find_linked_task", return_value=None), \
+                patch.object(assignment, "has_pending_case_work_match", return_value=False), \
                 patch.object(assignment, "link_local_task") as link:
             assignment._process_pending(self.cur, works, self.counts)
         self.assertEqual([(r[1], r[4]) for r in self.inserts()], [("Happy", None), ("Preet", None)])
@@ -71,6 +72,16 @@ class AutoAssignmentTests(unittest.TestCase):
         self.assertEqual(self.inserts(), [])
         self.assertEqual((self.counts["existing"], self.counts["review"]), (1, 1))
         link.assert_any_call(self.cur, "13", 21)
+
+    def test_pending_case_work_match_is_held_for_review_without_creating_an_assignment(self):
+        self.cur.fetchall.side_effect = [[], [("Happy",)]]
+        with patch.object(assignment, "_resolve_case_floor", return_value=("CS/12/2026", 5)), \
+                patch.object(assignment, "find_linked_task", return_value=None), \
+                patch.object(assignment, "has_pending_case_work_match", return_value=True) as match:
+            assignment._process_pending(self.cur, [work()], self.counts)
+        match.assert_called_once_with(self.cur, "CS/12/2026", "Draft reply")
+        self.assertEqual(self.inserts(), [])
+        self.assertEqual(self.counts["review"], 1)
 
     def test_failed_source_read_does_not_process_pending_works(self):
         conn = MagicMock()

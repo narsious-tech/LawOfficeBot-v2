@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -12,6 +12,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 
 from config import DATABASE_URL
+from services.work_queue import date_label, due_value, list_pending, short, work_day, work_ref
 from services.staff_activity_service import (
     ensure_staff_activity_schema,
     record_staff_activity,
@@ -20,27 +21,6 @@ from services.whatsapp_cloud import normalize_phone
 
 CLOSED = ("COMPLETED", "COMPLETE", "DONE", "CLOSED", "CANCELLED", "VERIFIED")
 OFFICE_TZ = ZoneInfo("Asia/Kolkata")
-
-
-def _deadline_date(value: Any) -> date | None:
-    """Parse current and legacy task deadlines without failing on free text."""
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
-    except ValueError:
-        pass
-    for fmt in ("%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    return None
 
 
 def staff_companion_enabled() -> bool:
@@ -62,6 +42,9 @@ def classify_staff_command(text: str) -> tuple[str, str]:
         return "EVENING_DASHBOARD", ""
     if upper in {"MY WORK", "WORK", "MYWORK", "TASKS", "MY TASKS"}:
         return "MY_WORK", ""
+    page = re.fullmatch(r"MY WORK ([1-9][0-9]{0,3})", upper)
+    if page:
+        return "MY_WORK", page[1]
     if upper in {"OFFICE STATUS", "STATUS", "MY STATUS"}:
         return "OFFICE_STATUS", ""
     if upper in {"TODAY", "TODAY HEARINGS", "TODAY'S HEARINGS", "HEARINGS TODAY"}:
@@ -242,65 +225,33 @@ def _staff_for_phone(cur, phone: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def _my_work(cur, staff_name: str) -> str:
-    from services.ad_work_case_repair import repair_work_case_details
-    repair_work_case_details()
-    cur.execute("SELECT to_regclass('public.tasks') AS task_table")
-    table_row = cur.fetchone()
-    if not table_row or not table_row.get("task_table"):
-        return "📋 My Work\n\nThe Office OS task table is not available."
-    cur.execute("""
-        SELECT t.id AS task_id,
-               t.task AS task_text,
-               t.case_number AS task_case_number,
-               t.deadline AS deadline,
-               t.due_at AS due_at,
-               COALESCE(c.case_title,CASE WHEN t.source_type='advocate_diaries_work' THEN NULLIF(TRIM(t.notes),'') END,'') AS case_title
-        FROM tasks t
-        LEFT JOIN LATERAL (
-            SELECT MIN(NULLIF(TRIM(case_title),'')) AS case_title FROM cases
-            WHERE NULLIF(TRIM(t.case_number),'') IS NOT NULL
-              AND (LOWER(TRIM(COALESCE(case_number,'')))=LOWER(TRIM(t.case_number))
-                OR LOWER(TRIM(COALESCE(case_id,'')))=LOWER(TRIM(t.case_number)))
-            HAVING COUNT(DISTINCT NULLIF(TRIM(case_title),''))=1
-        ) c ON TRUE
-        WHERE LOWER(TRIM(COALESCE(t.assigned_to,'')))=LOWER(TRIM(%s))
-          AND UPPER(COALESCE(t.status,'PENDING'))<>ALL(%s)
-        ORDER BY t.due_at NULLS LAST,t.id
-        LIMIT 8
-    """, (staff_name, list(CLOSED)))
-    rows = cur.fetchall()
+def _my_work(cur, staff_name: str, page: int = 1) -> str:
+    rows = list_pending(cur, staff=staff_name, limit=9, offset=(page - 1) * 8)
     if not rows:
-        return "✅ My Work\n\nNo pending work is assigned to you."
+        return ("✅ My Work\n\nNo pending work is assigned to you." if page == 1 else
+                "No pending work on this page. Send MY WORK to go back.")
     lines = ["📋 MY PENDING WORK", ""]
-    for row in rows:
-        due = row.get("due_at") or row.get("deadline") or "Not fixed"
+    for row in rows[:8]:
         lines.extend([
-            f"#{row.get('task_id')} · "
-            f"{row.get('case_title') or 'Case title not recorded'}",
-            f"🔢 {row.get('task_case_number') or 'Case number not recorded'}",
-            f"📝 {row.get('task_text') or 'Work details not recorded'}",
-            f"📅 Due: {due}", "",
+            f"[{work_ref(row)}] {short(row['title'], 150, 'Untitled work')}",
+            " · ".join(filter(None, (short(row["case_number"], 48), short(row["case_title"], 80), short(date_label(row), 48),
+                                      "⚠️ Assignment overlap" if row["overlap"] else ""))),
+            "",
         ])
-    lines.append("Use Telegram /myworks for full details and completion controls.")
-    return "\n".join(lines)[:4000]
+    if page > 1:
+        lines.append(f"Previous: MY WORK {page - 1}")
+    if len(rows) > 8:
+        lines.append(f"Next: MY WORK {page + 1}")
+    lines.append("Use Telegram /work mine to complete case work (C references).")
+    return "\n".join(lines)
 
 
 def _office_status(cur, staff: dict[str, Any]) -> str:
-    cur.execute("""
-        SELECT due_at AS due_at, deadline AS deadline
-        FROM tasks
-        WHERE LOWER(TRIM(COALESCE(assigned_to,'')))=LOWER(TRIM(%s))
-          AND UPPER(COALESCE(status,'PENDING'))<>ALL(%s)
-    """, (staff["staff_name"], list(CLOSED)))
-    task_rows = cur.fetchall()
+    rows = list_pending(cur, staff=staff["staff_name"])
     today = datetime.now(OFFICE_TZ).date()
-    pending = len(task_rows)
-    overdue = 0
-    for row in task_rows:
-        due_date = _deadline_date(row.get("due_at") or row.get("deadline"))
-        if due_date and due_date < today:
-            overdue += 1
+    pending = len(rows)
+    overdue = sum(day is not None and day < today for day in
+                  (work_day(due_value(row)) for row in rows))
     attendance = "Not checked in"
     cur.execute(
         "SELECT to_regclass('public.attendance_sessions') AS attendance_table"
@@ -364,30 +315,18 @@ def _hearing_replies(days_ahead: int) -> list[str]:
     return hearing_message_chunks(fetch_staff_hearings(target))
 
 
-def _task_picker_rows(cur, staff_name: str) -> list[dict[str, str]]:
-    cur.execute("""
-        SELECT id,task,notes,source_type,COALESCE(case_number,'') AS case_number,
-               COALESCE(due_at::TEXT,deadline,'') AS due
-        FROM tasks
-        WHERE LOWER(TRIM(COALESCE(assigned_to,'')))=LOWER(TRIM(%s))
-          AND UPPER(COALESCE(status,'PENDING'))<>ALL(%s)
-        ORDER BY due_at NULLS LAST,id
-        LIMIT 10
-    """, (staff_name, list(CLOSED)))
+def _task_picker_rows(cur, staff_name: str, page: int = 1) -> list[dict[str, str]]:
     rows = []
-    for row in cur.fetchall():
-        task_id = row.get("id")
-        label = str(row.get("task") or "Work")
-        description = " · ".join(
-            value for value in (
-                str(row.get("notes") or "") if row.get("source_type") == "advocate_diaries_work" else "",
-                str(row.get("case_number") or ""), str(row.get("due") or ""),
-            ) if value
-        )
+    pending = list_pending(cur, staff=staff_name, limit=8, offset=(page - 1) * 8)
+    for row in pending:
+        if row["kind"] != "task":
+            continue
+        label = short(row["title"], 150, "Work")
+        description = " · ".join(filter(None, (row["case_number"], date_label(row))))
         rows.append({
-            "id": f"staff_task:{task_id}",
-            "title": f"#{task_id} {label}",
-            "description": description or "Open task details",
+            "id": f"staff_task:{row['id']}",
+            "title": f"[{work_ref(row)}] {label}",
+            "description": description or "Open work details",
         })
     return rows
 
@@ -395,7 +334,8 @@ def _task_picker_rows(cur, staff_name: str) -> list[dict[str, str]]:
 def _task_for_staff(cur, staff_name: str, task_id: str) -> dict[str, Any] | None:
     from services.ad_work_case_repair import repair_work_case_details
     repair_work_case_details()
-    if not str(task_id).isdigit():
+    task_id = str(task_id).strip().upper().removeprefix("T")
+    if not re.fullmatch(r"[0-9]{1,10}", task_id):
         return None
     cur.execute("""
         SELECT id,task,case_number,notes,source_type,source_work_id,status,
@@ -599,9 +539,10 @@ def handle_staff_inbound(item: dict[str, Any]) -> dict[str, Any]:
                 reply = staff_evening_dashboard(staff)
                 replies = [reply]
             elif action == "MY_WORK":
-                reply = _my_work(cur, staff["staff_name"])
+                page = int(argument or 1)
+                reply = _my_work(cur, staff["staff_name"], page)
                 replies = [reply]
-                task_picker = _task_picker_rows(cur, staff["staff_name"])
+                task_picker = _task_picker_rows(cur, staff["staff_name"], page)
             elif action == "OFFICE_STATUS":
                 reply = _office_status(cur, staff)
                 replies = [reply]
@@ -658,7 +599,8 @@ def handle_staff_inbound(item: dict[str, Any]) -> dict[str, Any]:
             elif action == "TASK_SELECT":
                 task = _task_for_staff(cur, staff["staff_name"], argument)
                 if not task:
-                    reply = "❌ Task not found or it is not assigned to you. Send MY WORK to refresh."
+                    reply = ("Complete case work in Telegram with /work mine." if re.fullmatch(r"C[0-9]+", argument.upper())
+                             else "❌ Work not found or not assigned to you. Send MY WORK to refresh.")
                 elif str(task.get("status") or "").upper() in CLOSED:
                     reply = f"ℹ️ Task #{task['id']} is already completed or closed."
                 else:

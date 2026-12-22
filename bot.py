@@ -577,7 +577,8 @@ async def daily_cause_list_job(context):
     await publish_morning_operations(context, force=False)
 
 async def pending_tasks_summary_job(context):
-    from commands.works import pendingtasks, mytasks
+    from commands.works import pendingtasks
+    from commands.work_hub import _show_pending
     import os
     import psycopg2
 
@@ -630,24 +631,11 @@ async def pending_tasks_summary_job(context):
 
         try:
 
-            class PrivateUser:
-                id = telegram_user_id
-
             class PrivateMessage:
-                async def reply_text(self, text):
-                    await context.bot.send_message(
-                        chat_id=telegram_user_id,
-                        text=text
-                    )
+                async def reply_text(self, text, **kwargs):
+                    await context.bot.send_message(chat_id=telegram_user_id, text=text, **kwargs)
 
-            class PrivateUpdate:
-                effective_user = PrivateUser()
-                effective_message = PrivateMessage()
-
-            await mytasks(
-                PrivateUpdate(),
-                context
-            )
+            await _show_pending(PrivateMessage(), telegram_user_id, "mine", 1)
 
         except Exception as e:
             print(

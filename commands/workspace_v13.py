@@ -7,6 +7,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 from services.case_assignment_service import get_case_owner
+from services.access_policy import ROLE_RANK, resolve_identity
 from services.workspace_v13_service import (
     case_metrics, complete_work, get_case, list_works, recent_cases, search_cases,
     staff_name_for_user, timeline_entries,
@@ -118,12 +119,14 @@ async def caseworkspace13(update:Update,context:ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(f"⚖️ <b>CASE WORKSPACE</b>\n🧩 {BUILD}\n\nSelect a case below or use:\n<code>/caseworkspace CASE_NUMBER</code>",parse_mode=ParseMode.HTML,reply_markup=cases_kb(rows))
 
 async def workboard(update:Update,context:ContextTypes.DEFAULT_TYPE):
-    rows=list_works(status='PENDING',limit=25); await update.effective_message.reply_text(render_works(rows,'OFFICE WORK BOARD'),parse_mode=ParseMode.HTML,reply_markup=works_kb(rows))
+    from commands.work_hub import office_work_alias
+    await office_work_alias(update, context)
+
 
 async def myworks(update:Update,context:ContextTypes.DEFAULT_TYPE):
-    staff=staff_name_for_user(update.effective_user.id)
-    if not staff: await update.effective_message.reply_text("❌ Your Telegram account is not linked to a staff profile. Use /linkstaff first."); return
-    rows=list_works(status='PENDING',assigned_to=staff,limit=25); await update.effective_message.reply_text(render_works(rows,f"{staff.upper()} — MY WORKS"),parse_mode=ParseMode.HTML,reply_markup=works_kb(rows,refresh='s13:works:mine'))
+    from commands.work_hub import my_work_alias
+    await my_work_alias(update, context)
+
 
 async def workspace13_callback(update:Update,context:ContextTypes.DEFAULT_TYPE):
     q=update.callback_query; await q.answer(); p=(q.data or '').split(':'); action=p[1] if len(p)>1 else 'cases'
@@ -135,10 +138,22 @@ async def workspace13_callback(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if action=='caseworks':
       cid=int(p[2]); c=get_case(cid); rows=list_works(status='ALL',case_id=cid,limit=30); await edit(q,render_works(rows,f"{case_key(c)} — CASE WORKS"),works_kb(rows,f"s13:case:{cid}",f"s13:caseworks:{cid}")); return
     if action=='works':
-      mine=len(p)>2 and p[2]=='mine'; staff=staff_name_for_user(q.from_user.id) if mine else None; rows=list_works(status='PENDING',assigned_to=staff,limit=25) if (not mine or staff) else []; title=f"{staff.upper()} — MY WORKS" if staff else 'OFFICE WORK BOARD'; await edit(q,render_works(rows,title),works_kb(rows,refresh=q.data)); return
+      from commands.work_hub import my_work_alias, office_work_alias
+      handler = my_work_alias if len(p) > 2 and p[2] == 'mine' else office_work_alias
+      await handler(update, context)
+      return
     if action=='complete':
-      r=complete_work(int(p[2]),q.from_user.id)
-      if not r: await edit(q,"❌ Work not found."); return
+      if not update.effective_chat or update.effective_chat.type != "private":
+        await q.message.reply_text("Complete work in your private bot chat using /work mine.")
+        return
+      identity = resolve_identity(q.from_user.id)
+      role = ROLE_RANK[identity.level]
+      if role < ROLE_RANK["staff"] or len(p) != 3 or not p[2].isascii() or not p[2].isdigit():
+        await q.message.reply_text("This work action is unavailable.")
+        return
+      r=complete_work(int(p[2]),q.from_user.id, assigned_staff=identity.name,
+                      allow_other_staff=role >= ROLE_RANK["supervisor"])
+      if not r: await edit(q,"❌ Work is unavailable, no longer pending, or assigned to someone else."); return
       await edit(q,f"✅ <b>WORK COMPLETED</b>\n\n⚖️ {e(r.get('case_number'))}\n📝 {e(r.get('title'))}\n👤 {e(r.get('assigned_to'))}\n\n✅ Work status updated\n✅ Case timeline updated",InlineKeyboardMarkup([[InlineKeyboardButton("📋 Work Board",callback_data="s13:works:all")],[InlineKeyboardButton("⚖️ Open Case",callback_data=f"s13:case:{r.get('case_record_id')}")]])); return
     cid=int(p[2]); c=get_case(cid); num=case_key(c); m=case_metrics(cid,num)
     if action=='timeline':

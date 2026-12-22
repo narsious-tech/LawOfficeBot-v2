@@ -83,7 +83,7 @@ ITEMS = (
     # Work
     MenuItem("mydashboard", "👤 My Dashboard", "mydashboard", "Personal workload dashboard.", "work"),
     MenuItem("work", "📋 Work", "work", "Your work and the office work queue.", "work"),
-    MenuItem("assigntask", "➕ Create Office Work", "assigntask", "Create and assign work that was not entered in Advocate Diaries.", "work", "supervisor", False, "/assigntask STAFF TASK | DD-MM-YYYY 6:00 PM"),
+    MenuItem("assigntask", "➕ Create Office Work", "assigntask", "Create and assign work that was not entered in Advocate Diaries.", "work", "supervisor", False, "/work new STAFF DESCRIPTION | DD-MM-YYYY 6:00 PM"),
     MenuItem("workcontrol", "🧑‍💼 Work Control", "workcontrol", "Assignment control and reconciliation.", "work", "supervisor"),
 
     # Documents

@@ -77,20 +77,14 @@ class WorkCaseDetailsTests(unittest.TestCase):
         for field in ('assigned_to=', 'status=', 'task=', 'deadline='):
             self.assertNotIn(field,sql)
 
-    def test_whatsapp_list_shows_both_title_and_number_and_guards_blank_join(self):
-        import ast
-        from pathlib import Path
-        function = next(n for n in ast.parse(Path('services/whatsapp_staff_companion.py').read_text()).body if isinstance(n,ast.FunctionDef) and n.name=='_my_work')
-        ns={'CLOSED':('COMPLETED',)}
-        exec(compile(ast.Module(body=[function],type_ignores=[]), '<mywork>', 'exec'),ns)
-        cur=MagicMock(); cur.fetchone.return_value={'task_table':'tasks'}
-        cur.fetchall.return_value=[{'task_id':60,'task_text':'Complete the file','case_title':'Alpha vs Beta','task_case_number':'CS/123/2026'}]
-        with patch.object(repair,'repair_work_case_details'):
-            message=ns['_my_work'](cur,'Happy')
-        self.assertIn('Alpha vs Beta',message)
-        self.assertIn('CS/123/2026',message)
-        query=cur.execute.call_args[0][0]
-        self.assertIn("NULLIF(TRIM(t.case_number),'') IS NOT NULL",query)
-        self.assertIn('HAVING COUNT(DISTINCT',query)
+    def test_shared_queue_joins_case_title_only_when_unambiguous(self):
+        from services.work_queue import list_pending
+        cur = MagicMock()
+        cur.fetchall.return_value = []
+        list_pending(cur, staff="Happy")
+        query, parameters = cur.execute.call_args.args
+        self.assertIn("k.case_key <> ''", query)
+        self.assertIn("HAVING COUNT(DISTINCT NULLIF(TRIM(cases.case_title), '')) = 1", query)
+        self.assertEqual(parameters, ("Happy",))
 
 if __name__=='__main__': unittest.main()

@@ -197,13 +197,18 @@ def staff_name_for_user(telegram_user_id: int) -> str | None:
         conn.close()
 
 
-def complete_work(work_id: int, changed_by: int | None, note: str = "Completed from Telegram") -> dict[str, Any] | None:
+def complete_work(work_id: int, changed_by: int | None, note: str = "Completed from Telegram", *,
+                  assigned_staff: str = "", allow_other_staff: bool = False) -> dict[str, Any] | None:
     ensure_schema(); conn=_connect()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT * FROM case_works WHERE id=%s FOR UPDATE", (work_id,))
             work=cur.fetchone()
-            if not work: return None
+            if not work or str(work.get("status") or "PENDING").strip().upper() != "PENDING":
+                return None
+            owner = str(work.get("assigned_to") or "").strip().lower()
+            if not allow_other_staff and (not owner or owner != assigned_staff.strip().lower()):
+                return None
             cur.execute("""UPDATE case_works SET status='COMPLETED', completed_by=%s, completed_at=CURRENT_TIMESTAMP,
                            completion_note=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s RETURNING *""", (changed_by,note,work_id))
             updated=dict(cur.fetchone())
