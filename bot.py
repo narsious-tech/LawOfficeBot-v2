@@ -62,6 +62,7 @@ from api_explorer import run_api_explorer
 from datetime import datetime, timedelta
 from handlers import register_handlers
 from scheduler import register_scheduler
+from services.ad_work_auto_assignment import advocate_diaries_work_assignment_job
 from zoneinfo import ZoneInfo
 
 from commands.case_assignment import workcontrol, reconcileassignments
