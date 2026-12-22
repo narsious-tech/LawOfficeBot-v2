@@ -126,7 +126,7 @@ async def work_command(update, context):
     if not supervisor:
         await message.reply_text("Use /work to see your pending work.")
         return
-    from commands.works import assignwork, work_details, works
+    from commands.works import assigntask, assignwork, work_details, works
     if action == "unassigned" and len(args) == 1:
         await works(update, context, unassigned_only=True)
         return
@@ -137,6 +137,8 @@ async def work_command(update, context):
         handler, values, map_key = work_details, args[1:], "unassigned_works_map"
     elif action == "assign" and len(args) >= 3:
         handler, values, map_key = assignwork, args[1:], "unassigned_works_map"
+    elif action == "new" and len(args) >= 3:
+        handler, values, map_key = assigntask, args[1:], None
     elif action.isascii() and action.isdigit() and len(args) == 1:
         handler, values, map_key = work_details, args, "works_map"
     else:
@@ -147,12 +149,16 @@ async def work_command(update, context):
             "/work unassigned — Advocate Diaries entries not yet assigned\n\n"
             "From the unassigned list:\n"
             "/work item NUMBER — view an item\n"
-            "/work assign STAFF NUMBER — assign an item"
+            "/work assign STAFF NUMBER — assign an item\n"
+            "/work new STAFF DESCRIPTION — create and assign other office work"
         )
         return
     original_args = context.args
     try:
         context.args = values
-        await handler(update, context, map_key=map_key)
+        if map_key is None:
+            await handler(update, context)
+        else:
+            await handler(update, context, map_key=map_key)
     finally:
         context.args = original_args

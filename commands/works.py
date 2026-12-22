@@ -74,7 +74,10 @@ def load_active_work_assignees(records):
         if record.work_id
     ]
 
-    if not work_ids:
+    from services.ad_work_auto_assignment import source_keys
+    key_counts = source_keys(records)
+    local_keys = [key for key, count in key_counts.items() if key and count == 1]
+    if not work_ids and not local_keys:
         return {}, None
 
     conn = None
@@ -93,8 +96,26 @@ def load_active_work_assignees(records):
             ORDER BY id ASC
         """, (work_ids,))
 
+        rows = list(cur.fetchall())
+        if local_keys:
+            cur.execute("SELECT to_regclass('ad_work_auto_assignment_seen') IS NOT NULL")
+            if cur.fetchone()[0]:
+                cur.execute("""
+                    SELECT 1 FROM pg_attribute
+                    WHERE attrelid = to_regclass('ad_work_auto_assignment_seen')
+                      AND attname = 'task_id' AND NOT attisdropped
+                """)
+                if cur.fetchone():
+                    cur.execute("""
+                        SELECT links.work_id, t.assigned_to
+                        FROM ad_work_auto_assignment_seen links JOIN tasks t ON t.id = links.task_id
+                        WHERE links.work_id = ANY(%s)
+                          AND UPPER(COALESCE(t.status, 'PENDING')) = 'PENDING'
+                          AND NULLIF(TRIM(COALESCE(t.assigned_to, '')), '') IS NOT NULL
+                    """, (local_keys,))
+                    rows.extend(cur.fetchall())
         assignees = {}
-        for source_work_id, assigned_to in cur.fetchall():
+        for source_work_id, assigned_to in rows:
             key = str(source_work_id)
             name = str(assigned_to).strip()
             names = assignees.setdefault(key, [])
@@ -155,23 +176,29 @@ async def works(update: Update, context: ContextTypes.DEFAULT_TYPE, *, unassigne
     assignees_by_work_id, assignment_error = await asyncio.to_thread(
         load_active_work_assignees, records,
     )
+    from services.ad_work_auto_assignment import local_work_key, source_keys
+    key_counts = source_keys(records)
+
+    def match(record):
+        key = local_work_key(record.case_number, record.case_title, record.description)
+        local = key if key and key_counts[key] == 1 else None
+        return local, assignees_by_work_id.get(str(record.work_id)) or assignees_by_work_id.get(local)
+
     if unassigned_only:
         if assignment_error:
             await update.effective_message.reply_text("Could not verify staff assignments. Try /work unassigned again.")
             return
-        unknown = sum(not record.work_id for record in records)
+        unknown = sum(not record.work_id and not match(record)[0] for record in records)
         records = [record for record in records
-                   if record.work_id and not assignees_by_work_id.get(str(record.work_id))]
+                   if (record.work_id or match(record)[0]) and not match(record)[1]]
         if unknown:
-            message += f"Could not verify assignment for {unknown} item(s) without a Work ID. See /works pending.\n\n"
+            message += f"{unknown} item(s) cannot be distinguished safely. Use /work new for a separate office assignment.\n\n"
         if not records:
-            await update.effective_message.reply_text(message + "No unassigned items with a verified Work ID.")
+            await update.effective_message.reply_text(message + "No individually identifiable unassigned items.")
             return
 
     for index, record in enumerate(records, start=1):
-        assigned_to = assignees_by_work_id.get(
-            str(record.work_id)
-        ) if record.work_id else None
+        local_key, assigned_to = match(record)
         assignment_label = (
             "⚠️ Assignment unavailable"
             if assignment_error
@@ -185,9 +212,12 @@ async def works(update: Update, context: ContextTypes.DEFAULT_TYPE, *, unassigne
             f"📝 Work: {record.description}\n"
             f"👥 Assigned to: {assignment_label}"
         )
+        if not record.work_id:
+            full_item += "\nNo Advocate Diaries Work ID is available. Complete the source entry separately."
         context.user_data[assignment_map][str(index)] = {
             "details": full_item,
             "work_id": record.work_id,
+            "local_work_key": local_key,
             "client": record.client,
             "case_title": record.case_title,
             "case_type": record.case_type,
@@ -385,23 +415,16 @@ async def assignwork(update: Update, context: ContextTypes.DEFAULT_TYPE, *, map_
 
         assigned_items = []
 
+        from services.ad_work_auto_assignment import ensure_work_links, find_linked_task, link_local_task
         lock_work_assignments(cur)
+        ensure_work_links(cur)
         for number, item in valid_items:
             work_id = item.get("work_id")
-
-            # Prevent duplicate active assignment of same AD Work
-            cur.execute("""
-                SELECT id, assigned_to
-                FROM tasks
-                WHERE source_type = 'advocate_diaries_work'
-                AND source_work_id = %s
-                AND UPPER(status) = 'PENDING'
-                LIMIT 1
-            """, (
-                str(work_id) if work_id is not None else None,
-            ))
-
-            existing = cur.fetchone()
+            local_key = item.get("local_work_key")
+            if not work_id and not local_key:
+                continue
+            existing = find_linked_task(cur, str(work_id) if work_id else None, local_key,
+                                        item.get("work_description", ""), item.get("case_number", ""))
 
             if existing:
                 continue
@@ -435,6 +458,7 @@ async def assignwork(update: Update, context: ContextTypes.DEFAULT_TYPE, *, map_
                 item.get("case_title", "")
             ))
             task_id = cur.fetchone()[0]
+            link_local_task(cur, local_key, task_id)
 
             log_activity_with_cursor(
                 cur,
