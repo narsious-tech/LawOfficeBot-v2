@@ -568,7 +568,7 @@ async def assignwork(update: Update, context: ContextTypes.DEFAULT_TYPE, *, map_
             private_message += "\n"
 
         private_message += (
-            "Use /mytasks to view all pending tasks.\n"
+            "Use /work mine to view all pending work.\n"
             "Use /completetask TASK_ID after completion."
         )
 
@@ -589,11 +589,11 @@ async def assigntask(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(context.args) < 2:
         await update.effective_message.reply_text(
             "Usage:\n"
-            "/assigntask STAFF TASK\n\n"
+            "/work new STAFF DESCRIPTION\n\n"
             "Optional deadline:\n"
-            "/assigntask STAFF TASK | DD-MM-YYYY HH:MM AM/PM\n\n"
+            "/work new STAFF DESCRIPTION | DD-MM-YYYY HH:MM AM/PM\n\n"
             "Example:\n"
-            "/assigntask Happy Komal Sharma both suits ko scan karo "
+            "/work new Happy Komal Sharma both suits ko scan karo "
             "with judgements | 08-07-2026 6:00 PM"
         )
         return
@@ -731,7 +731,7 @@ async def assigntask(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"📝 {task_text}"
                 f"{deadline_line}\n"
                 f"📌 Status: PENDING\n\n"
-                "Use /mytasks to view your pending tasks.\n"
+                "Use /work mine to view your pending work.\n"
                 f"Use /completetask {task_id} after completion."
             )
         )
@@ -743,225 +743,11 @@ async def assigntask(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"{type(e).__name__}: {e}"
         )
 
-async def mytasks(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-    from services.ad_work_case_repair import repair_work_case_details
-    await asyncio.to_thread(repair_work_case_details)
-    telegram_user_id = update.effective_user.id
+async def mytasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from commands.work_hub import my_work_alias
+    await my_work_alias(update, context)
 
-    conn = psycopg2.connect(DATABASE_URL)
-    cur = conn.cursor()
 
-    try:
-        cur.execute("""
-            SELECT staff_name
-            FROM staff_accounts
-            WHERE telegram_user_id = %s
-              AND is_active = TRUE
-            LIMIT 1
-        """, (
-            telegram_user_id,
-        ))
-
-        row = cur.fetchone()
-
-        if not row:
-            await update.effective_message.reply_text(
-                "❌ Your staff account is not linked.\n"
-                "Use /linkstaff first."
-            )
-            return
-
-        staff_name = row[0]
-
-        cur.execute("""
-            SELECT
-                id,
-                case_number,
-                task,
-                deadline,
-                due_at,
-                status,
-                notes,
-                source_type,
-                COALESCE(priority, 'NORMAL') AS priority
-            FROM tasks
-            WHERE LOWER(TRIM(assigned_to))
-                  = LOWER(TRIM(%s))
-              AND UPPER(status) = 'PENDING'
-
-            ORDER BY
-                CASE UPPER(
-                    COALESCE(priority, 'NORMAL')
-                )
-                    WHEN 'URGENT' THEN 1
-                    WHEN 'HIGH' THEN 2
-                    WHEN 'NORMAL' THEN 3
-                    WHEN 'LOW' THEN 4
-                    ELSE 5
-                END,
-
-                COALESCE(
-                    due_at,
-
-                    CASE
-                        WHEN TRIM(
-                            COALESCE(deadline, '')
-                        ) ~
-                        '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(deadline),
-                            'YYYY-MM-DD HH24:MI:SS'
-                        )
-
-                        WHEN TRIM(
-                            COALESCE(deadline, '')
-                        ) ~
-                        '^\\d{4}-\\d{2}-\\d{2}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(deadline),
-                            'YYYY-MM-DD'
-                        )
-
-                        WHEN TRIM(
-                            COALESCE(deadline, '')
-                        ) ~
-                        '^\\d{2}-\\d{2}-\\d{4}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(deadline),
-                            'DD-MM-YYYY'
-                        )
-
-                        ELSE NULL
-                    END
-                ) ASC NULLS LAST,
-
-                created_at ASC NULLS LAST,
-                id ASC
-        """, (
-            staff_name,
-        ))
-
-        rows = cur.fetchall()
-
-    except Exception as e:
-        await update.effective_message.reply_text(
-            f"❌ Unable to load your tasks:\n"
-            f"{type(e).__name__}: {e}"
-        )
-        return
-
-    finally:
-        cur.close()
-        conn.close()
-
-    if not rows:
-        await update.effective_message.reply_text(
-            f"✅ No pending tasks for {staff_name}."
-        )
-        return
-
-    priority_counts = {
-        "URGENT": 0,
-        "HIGH": 0,
-        "NORMAL": 0,
-        "LOW": 0
-    }
-
-    for row in rows:
-        priority_value = normalize_priority(
-            row[8]
-        )
-
-        priority_counts[priority_value] += 1
-
-    message = (
-        f"📋 MY PENDING TASKS — "
-        f"{staff_name.upper()}\n\n"
-        f"📌 Total Pending: {len(rows)}\n"
-        f"🔴 Urgent: {priority_counts['URGENT']}\n"
-        f"🟠 High: {priority_counts['HIGH']}\n"
-        f"🔵 Normal: {priority_counts['NORMAL']}\n"
-        f"⚪ Low: {priority_counts['LOW']}\n\n"
-    )
-
-    for (
-        task_id,
-        case_number,
-        task_text,
-        hearing_date,
-        due_at,
-        status,
-        case_title,
-        source_type,
-        priority
-    ) in rows:
-
-        priority_value = normalize_priority(
-            priority
-        )
-
-        icon = priority_icon(
-            priority_value
-        )
-
-        message += (
-            f"{icon} {priority_value} — "
-            f"Task #{task_id}\n"
-        )
-
-        if source_type == "advocate_diaries_work" and not case_title:
-            message += "⚖️ Case title unavailable in linked AD work\n"
-        if source_type == "advocate_diaries_work" and not case_number:
-            message += "🔢 Case number unavailable in linked AD work\n"
-        if case_title:
-            message += (
-                f"⚖️ {case_title}\n"
-            )
-
-        if case_number:
-            message += (
-                f"🔢 {case_number}\n"
-            )
-
-        message += (
-            f"📝 {task_text}\n"
-        )
-
-        if hearing_date:
-            if (
-                source_type
-                == "advocate_diaries_work"
-            ):
-                message += (
-                    f"📅 Next Hearing: "
-                    f"{hearing_date}\n"
-                )
-            elif not due_at:
-                message += (
-                    f"⏰ Task Deadline: "
-                    f"{hearing_date}\n"
-                )
-
-        if due_at:
-            message += (
-                f"⏰ Internal Deadline: "
-                f"{due_at.strftime('%d-%m-%Y %I:%M %p')}\n"
-            )
-
-        message += (
-            f"📌 Status: {status}\n"
-            f"/taskdetails {task_id}\n"
-            f"/completetask {task_id}\n\n"
-            f"──────────────\n\n"
-        )
-
-    await send_long_reply(
-        update,
-        message
-    )    
 async def completetask(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
@@ -1151,461 +937,37 @@ async def completetask(
     finally:
         cur.close()
         conn.close()
-async def pendingtasks(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-    conn = psycopg2.connect(DATABASE_URL)
-    cur = conn.cursor()
+def _pending_work_summary():
+    from collections import Counter
+    from contextlib import closing
+    from zoneinfo import ZoneInfo
+    from services.work_queue import due_value, list_pending, short, work_day
 
-    try:
-        cur.execute("""
-            SELECT
-                id,
-                assigned_to,
-                case_number,
-                task,
-                deadline,
-                due_at,
-                status,
-                notes,
-                source_type,
-                COALESCE(priority, 'NORMAL') AS priority
-            FROM tasks
-            WHERE UPPER(status) = 'PENDING'
-
-            ORDER BY
-                LOWER(
-                    COALESCE(
-                        assigned_to,
-                        'Unassigned'
-                    )
-                ) ASC,
-
-                CASE UPPER(
-                    COALESCE(priority, 'NORMAL')
-                )
-                    WHEN 'URGENT' THEN 1
-                    WHEN 'HIGH' THEN 2
-                    WHEN 'NORMAL' THEN 3
-                    WHEN 'LOW' THEN 4
-                    ELSE 5
-                END,
-
-                COALESCE(
-                    due_at,
-
-                    CASE
-                        WHEN TRIM(
-                            COALESCE(deadline, '')
-                        ) ~
-                        '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(deadline),
-                            'YYYY-MM-DD HH24:MI:SS'
-                        )
-
-                        WHEN TRIM(
-                            COALESCE(deadline, '')
-                        ) ~
-                        '^\\d{4}-\\d{2}-\\d{2}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(deadline),
-                            'YYYY-MM-DD'
-                        )
-
-                        WHEN TRIM(
-                            COALESCE(deadline, '')
-                        ) ~
-                        '^\\d{2}-\\d{2}-\\d{4}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(deadline),
-                            'DD-MM-YYYY'
-                        )
-
-                        ELSE NULL
-                    END
-                ) ASC NULLS LAST,
-
-                created_at ASC NULLS LAST,
-                id ASC
-        """)
-
-        rows = cur.fetchall()
-
-    except Exception as e:
-        await update.effective_message.reply_text(
-            f"❌ Unable to load pending tasks:\n"
-            f"{type(e).__name__}: {e}"
-        )
-        return
-
-    finally:
-        cur.close()
-        conn.close()
-
-    if not rows:
-        await update.effective_message.reply_text(
-            "✅ No pending tasks."
-        )
-        return
-
-    grouped = {}
-
-    office_priority_counts = {
-        "URGENT": 0,
-        "HIGH": 0,
-        "NORMAL": 0,
-        "LOW": 0
-    }
-
-    for (
-        task_id,
-        assigned_to,
-        case_number,
-        task_text,
-        hearing_date,
-        due_at,
-        status,
-        case_title,
-        source_type,
-        priority
-    ) in rows:
-
-        staff = assigned_to or "Unassigned"
-
-        priority_value = normalize_priority(
-            priority
-        )
-
-        office_priority_counts[
-            priority_value
-        ] += 1
-
-        if staff not in grouped:
-            grouped[staff] = {
-                "tasks": [],
-                "priority_counts": {
-                    "URGENT": 0,
-                    "HIGH": 0,
-                    "NORMAL": 0,
-                    "LOW": 0
-                }
-            }
-
-        grouped[staff][
-            "priority_counts"
-        ][priority_value] += 1
-
-        grouped[staff]["tasks"].append({
-            "id": task_id,
-            "case_number": case_number,
-            "task": task_text,
-            "hearing_date": hearing_date,
-            "due_at": due_at,
-            "status": status,
-            "case_title": case_title,
-            "source_type": source_type,
-            "priority": priority_value
-        })
-
-    message = (
-        "📋 PENDING TASKS — STAFF WISE\n\n"
-        f"📌 Total Pending: {len(rows)}\n"
-        f"🔴 Urgent: "
-        f"{office_priority_counts['URGENT']}\n"
-        f"🟠 High: "
-        f"{office_priority_counts['HIGH']}\n"
-        f"🔵 Normal: "
-        f"{office_priority_counts['NORMAL']}\n"
-        f"⚪ Low: "
-        f"{office_priority_counts['LOW']}\n\n"
-    )
-
-    for staff, data in grouped.items():
-        tasks = data["tasks"]
-        counts = data["priority_counts"]
-
-        message += (
-            f"👤 {staff.upper()}\n"
-            f"📌 Open Tasks: {len(tasks)}\n"
-            f"🔴 {counts['URGENT']}  "
-            f"🟠 {counts['HIGH']}  "
-            f"🔵 {counts['NORMAL']}  "
-            f"⚪ {counts['LOW']}\n\n"
-        )
-
-        for item in tasks:
-            icon = priority_icon(
-                item["priority"]
-            )
-
-            message += (
-                f"{icon} {item['priority']} — "
-                f"Task #{item['id']}\n"
-            )
-
-            if item["case_title"]:
-                message += (
-                    f"⚖️ {item['case_title']}\n"
-                )
-
-            if item["case_number"]:
-                message += (
-                    f"🔢 {item['case_number']}\n"
-                )
-
-            message += (
-                f"📝 {item['task']}\n"
-            )
-
-            if item["hearing_date"]:
-                if (
-                    item["source_type"]
-                    == "advocate_diaries_work"
-                ):
-                    message += (
-                        f"📅 Next Hearing: "
-                        f"{item['hearing_date']}\n"
-                    )
-
-                elif not item["due_at"]:
-                    message += (
-                        f"⏰ Task Deadline: "
-                        f"{item['hearing_date']}\n"
-                    )
-
-            if item["due_at"]:
-                message += (
-                    f"⏰ Internal Deadline: "
-                    f"{item['due_at'].strftime('%d-%m-%Y %I:%M %p')}\n"
-                )
-
-            message += (
-                f"📌 Status: "
-                f"{item['status']}\n"
-                f"/taskdetails {item['id']}\n\n"
-            )
-
-        message += (
-            "──────────────\n\n"
-        )
-
-    await send_long_reply(
-        update,
-        message
-    )
-    
-async def stafftasks(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-    if not context.args:
-        await update.effective_message.reply_text(
-            "Usage:\n"
-            "/stafftasks STAFF_NAME\n\n"
-            "Example:\n"
-            "/stafftasks Happy"
-        )
-        return
-
-    staff_name_input = " ".join(
-        context.args
-    ).strip()
-
-    conn = psycopg2.connect(DATABASE_URL)
-    cur = conn.cursor()
-
-    try:
-        cur.execute("""
-            SELECT
-                id,
-                case_number,
-                task,
-                deadline,
-                due_at,
-                status,
-                notes,
-                source_type,
-                assigned_to,
-                COALESCE(priority, 'NORMAL') AS priority
-            FROM tasks
-            WHERE LOWER(TRIM(assigned_to))
-                  = LOWER(TRIM(%s))
-              AND UPPER(status) = 'PENDING'
-
-            ORDER BY
-                CASE UPPER(
-                    COALESCE(priority, 'NORMAL')
-                )
-                    WHEN 'URGENT' THEN 1
-                    WHEN 'HIGH' THEN 2
-                    WHEN 'NORMAL' THEN 3
-                    WHEN 'LOW' THEN 4
-                    ELSE 5
-                END,
-
-                COALESCE(
-                    due_at,
-
-                    CASE
-                        WHEN TRIM(
-                            COALESCE(deadline, '')
-                        ) ~
-                        '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(deadline),
-                            'YYYY-MM-DD HH24:MI:SS'
-                        )
-
-                        WHEN TRIM(
-                            COALESCE(deadline, '')
-                        ) ~
-                        '^\\d{4}-\\d{2}-\\d{2}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(deadline),
-                            'YYYY-MM-DD'
-                        )
-
-                        WHEN TRIM(
-                            COALESCE(deadline, '')
-                        ) ~
-                        '^\\d{2}-\\d{2}-\\d{4}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(deadline),
-                            'DD-MM-YYYY'
-                        )
-
-                        ELSE NULL
-                    END
-                ) ASC NULLS LAST,
-
-                created_at ASC NULLS LAST,
-                id ASC
-        """, (
-            staff_name_input,
-        ))
-
-        rows = cur.fetchall()
-
-    except Exception as e:
-        await update.effective_message.reply_text(
-            f"❌ Unable to load staff tasks:\n"
-            f"{type(e).__name__}: {e}"
-        )
-        return
-
-    finally:
-        cur.close()
-        conn.close()
-
-    if not rows:
-        await update.effective_message.reply_text(
-            f"✅ No pending tasks for "
-            f"{staff_name_input}."
-        )
-        return
-
-    actual_staff_name = (
-        rows[0][8]
-        or staff_name_input
-    )
-
-    priority_counts = {
-        "URGENT": 0,
-        "HIGH": 0,
-        "NORMAL": 0,
-        "LOW": 0
-    }
-
+    with closing(psycopg2.connect(DATABASE_URL, connect_timeout=15)) as conn:
+        conn.set_session(readonly=True)
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout = '5s'")
+            rows = list_pending(cur)
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    counts, overdue = Counter(), Counter()
     for row in rows:
-        priority_value = normalize_priority(
-            row[9]
-        )
+        name = short(row["assigned_to"], 70, "Unassigned")
+        counts[name] += 1
+        day = work_day(due_value(row))
+        if day is not None and day < today:
+            overdue[name] += 1
+    lines = [f"📋 PENDING OFFICE WORK · {len(rows)}", ""]
+    lines += [f"• {name}: {counts[name]} pending · {overdue[name]} overdue" for name in sorted(counts, key=str.lower)]
+    lines += ["", "Use /work mine in your private bot chat for item details."]
+    return "\n".join(lines)
 
-        priority_counts[
-            priority_value
-        ] += 1
 
-    message = (
-        f"📋 PENDING TASKS — "
-        f"{actual_staff_name.upper()}\n\n"
-        f"📌 Total Pending: {len(rows)}\n"
-        f"🔴 Urgent: {priority_counts['URGENT']}\n"
-        f"🟠 High: {priority_counts['HIGH']}\n"
-        f"🔵 Normal: {priority_counts['NORMAL']}\n"
-        f"⚪ Low: {priority_counts['LOW']}\n\n"
-    )
+async def pendingtasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # This command also feeds the existing office-group summary. Keep case
+    # details and per-item actions in the private bot.
+    await send_long_reply(update, await asyncio.to_thread(_pending_work_summary))
 
-    for (
-        task_id,
-        case_number,
-        task_text,
-        hearing_date,
-        due_at,
-        status,
-        case_title,
-        source_type,
-        assigned_to,
-        priority
-    ) in rows:
 
-        priority_value = normalize_priority(
-            priority
-        )
-
-        icon = priority_icon(
-            priority_value
-        )
-
-        message += (
-            f"{icon} {priority_value} — "
-            f"Task #{task_id}\n"
-        )
-
-        if case_title:
-            message += (
-                f"⚖️ {case_title}\n"
-            )
-
-        if case_number:
-            message += (
-                f"🔢 {case_number}\n"
-            )
-
-        message += (
-            f"📝 {task_text}\n"
-        )
-
-        if hearing_date:
-            if (
-                source_type
-                == "advocate_diaries_work"
-            ):
-                message += (
-                    f"📅 Next Hearing: "
-                    f"{hearing_date}\n"
-                )
-
-            elif not due_at:
-                message += (
-                    f"⏰ Task Deadline: "
-                    f"{hearing_date}\n"
-                )
-
-        if due_at:
-            message += (
-                f"⏰ Internal Deadline: "
-                f"{due_at.strftime('%d-%m-%Y %I:%M %p')}\n"
-            )
-
-        message += (
-            f"📌 Status: {status}\n"
-            f"/taskdetails {task_id}\n\n"
-            f"──────────────\n\n"
-        )
-
-    await send_long_reply(
-        update,
-        message
-    )
+async def stafftasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from commands.work_hub import staff_work_alias
+    await staff_work_alias(update, context)

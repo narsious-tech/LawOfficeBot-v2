@@ -166,6 +166,8 @@ def register_handlers(app: Application, namespace: Mapping[str, Any]) -> None:
         ("completework", "completework"),
         ("assignwork", "assignwork"),
         ("mytasks", "mytasks"),
+        ("tasks", "mytasks"),
+        ("task", "mytasks"),
         ("stafftasks", "stafftasks"),
         ("completetask", "completetask"),
         ("testpendingsummary", "test_pending_summary"),

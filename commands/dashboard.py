@@ -17,6 +17,7 @@ from services.office_calendar_service import (
     morning_closure_message,
 )
 from services.staff_motivation_service import build_staff_motivation, daily_quote
+from services.work_queue import WORK_HINT, date_label, due_value, list_pending, short, work_day, work_ref
 from telegram import (
     Update,
     InlineKeyboardButton,
@@ -1693,417 +1694,75 @@ async def morning_dashboard_job(context):
             f"{type(e).__name__}: {e}"
         )
 
-def build_staff_morning_briefs():
-    from services.ad_work_case_repair import repair_work_case_details
-    repair_work_case_details()
-    now = datetime.now()
-    today = now.date()
-
-    conn = psycopg2.connect(DATABASE_URL)
-    cur = conn.cursor()
-
-    try:
-        cur.execute("""
-            SELECT
-                sa.staff_name,
-                sa.telegram_user_id,
-                t.id,
-                t.case_number,
-                t.task,
-                t.deadline,
-                t.due_at,
-                t.source_type,
-                t.source_work_id,
-                t.notes,
-                t.created_at,
-                COALESCE(
-                    t.priority,
-                    'NORMAL'
-                ) AS priority
-
-            FROM staff_accounts sa
-
-            LEFT JOIN tasks t
-                ON LOWER(TRIM(t.assigned_to))
-                   =
-                   LOWER(TRIM(sa.staff_name))
-
-               AND UPPER(t.status) = 'PENDING'
-
-            WHERE sa.is_active = TRUE
-
-            ORDER BY
-                sa.staff_name ASC,
-
-                CASE UPPER(
-                    COALESCE(
-                        t.priority,
-                        'NORMAL'
-                    )
-                )
-                    WHEN 'URGENT' THEN 1
-                    WHEN 'HIGH' THEN 2
-                    WHEN 'NORMAL' THEN 3
-                    WHEN 'LOW' THEN 4
-                    ELSE 5
-                END,
-
-                COALESCE(
-                    t.due_at,
-
-                    CASE
-                        WHEN TRIM(
-                            COALESCE(
-                                t.deadline,
-                                ''
-                            )
-                        ) ~
-                        '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(t.deadline),
-                            'YYYY-MM-DD HH24:MI:SS'
-                        )
-
-                        WHEN TRIM(
-                            COALESCE(
-                                t.deadline,
-                                ''
-                            )
-                        ) ~
-                        '^\\d{4}-\\d{2}-\\d{2}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(t.deadline),
-                            'YYYY-MM-DD'
-                        )
-
-                        WHEN TRIM(
-                            COALESCE(
-                                t.deadline,
-                                ''
-                            )
-                        ) ~
-                        '^\\d{2}-\\d{2}-\\d{4}$'
-                        THEN TO_TIMESTAMP(
-                            TRIM(t.deadline),
-                            'DD-MM-YYYY'
-                        )
-
-                        ELSE NULL
-                    END
-                ) ASC NULLS LAST,
-
-                t.created_at ASC NULLS LAST,
-                t.id ASC
-        """)
-
-        rows = cur.fetchall()
-
-    finally:
-        cur.close()
-        conn.close()
-
-    staff_data = {}
-
-    for (
-        staff_name,
-        telegram_user_id,
-        task_id,
-        case_number,
-        task_text,
-        deadline,
-        due_at,
-        source_type,
-        source_work_id,
-        notes,
-        created_at,
-        priority
-    ) in rows:
-
-        if not telegram_user_id:
-            continue
-
-        key = str(
-            telegram_user_id
-        )
-
-        if key not in staff_data:
-            staff_data[key] = {
-                "staff_name": staff_name,
-                "telegram_user_id": (
-                    telegram_user_id
-                ),
-                "tasks": []
-            }
-
-        if task_id is None:
-            continue
-
-        staff_data[key]["tasks"].append({
-            "id": task_id,
-            "case_number": (
-                case_number
-                or ""
-            ),
-            "task": task_text or "",
-            "deadline": deadline,
-            "due_at": due_at,
-            "source_type": (
-                source_type
-                or ""
-            ),
-            "source_work_id": (
-                source_work_id
-            ),
-            "case_title": notes or "",
-            "created_at": created_at,
-            "priority": (
-                normalize_priority(
-                    priority
-                )
-            )
-        })
-
-    briefs = []
-
-    for data in staff_data.values():
-        staff_name = data["staff_name"]
-        tasks = data["tasks"]
-
-        unique_tasks = []
-        seen_task_ids = set()
-        seen_ad_work_ids = set()
-
-        for item in tasks:
-            task_id = item["id"]
-            source_work_id = item[
-                "source_work_id"
-            ]
-
-            if task_id in seen_task_ids:
-                continue
-
-            if (
-                item["source_type"]
-                == "advocate_diaries_work"
-                and source_work_id
-                and str(source_work_id)
-                in seen_ad_work_ids
-            ):
-                continue
-
-            seen_task_ids.add(
-                task_id
-            )
-
-            if source_work_id:
-                seen_ad_work_ids.add(
-                    str(source_work_id)
-                )
-
-            unique_tasks.append(
-                item
-            )
-
-        priority_counts = (
-            empty_priority_counts()
-        )
-
-        overdue_count = 0
-        due_today_count = 0
-
-        for item in unique_tasks:
-            priority_counts[
-                item["priority"]
-            ] += 1
-
-            deadline_value = (
-                item["due_at"]
-                or item["deadline"]
-            )
-
-            parsed_deadline = (
-                parse_task_date(
-                    deadline_value
-                )
-            )
-
-            item[
-                "parsed_deadline"
-            ] = parsed_deadline
-
-            if not parsed_deadline:
-                continue
-
-            if (
-                parsed_deadline.date()
-                < today
-            ):
-                overdue_count += 1
-
-            elif (
-                parsed_deadline.date()
-                == today
-            ):
-                due_today_count += 1
-
-        keyboard_rows = []
-
-        message = (
-            "🌅 YOUR MORNING WORK BRIEF\n"
-            f"👤 {staff_name.upper()}\n"
-            f"📅 {today.strftime('%d-%m-%Y')}\n\n"
-
-            f"📋 Pending Tasks: "
-            f"{len(unique_tasks)}\n"
-
-            f"🔴 Urgent: "
-            f"{priority_counts['URGENT']}\n"
-
-            f"🟠 High: "
-            f"{priority_counts['HIGH']}\n"
-
-            f"🔵 Normal: "
-            f"{priority_counts['NORMAL']}\n"
-
-            f"⚪ Low: "
-            f"{priority_counts['LOW']}\n\n"
-
-            f"🔴 Overdue: "
-            f"{overdue_count}\n"
-
-            f"🟠 Due Today: "
-            f"{due_today_count}\n\n"
-        )
-
-        if not unique_tasks:
-            message += (
-                "✅ You have no pending tasks.\n"
-            )
-
+def _render_staff_work_brief(staff_name, telegram_user_id, rows, today):
+    priority_counts = empty_priority_counts()
+    work = []
+    for row in rows:
+        priority = normalize_priority(row["priority"])
+        priority_counts[priority] += 1
+        due = due_value(row)
+        work.append({**row, "id": work_ref(row), "ref": row["id"], "task": row["title"],
+                     "priority": priority, "deadline": None, "due_at": None,
+                     "parsed_deadline": work_day(due)})
+    overdue = sum(item["parsed_deadline"] is not None and item["parsed_deadline"] < today for item in work)
+    due_today = sum(item["parsed_deadline"] == today for item in work)
+    lines = [
+        "🌅 YOUR MORNING WORK BRIEF", f"👤 {staff_name.upper()}", f"📅 {today:%d-%m-%Y}", "",
+        f"📋 Pending work: {len(work)}",
+        " · ".join(f"{priority_icon(priority)} {priority.title()}: {count}" for priority, count in priority_counts.items()),
+        f"🔴 Overdue: {overdue} · 🟠 Due today: {due_today}", "",
+    ]
+    overlap = sum(bool(item["overlap"]) for item in work)
+    if overlap:
+        lines.extend([f"⚠️ {overlap} item(s) may overlap with another assignment. Check with your supervisor.", ""])
+    keyboard = []
+    if not work:
+        lines.append("✅ You have no pending work.")
+    for row, item in zip(rows[:8], work[:8]):
+        ref = item["ref"]
+        text = f"{priority_icon(item['priority'])} [{item['id']}] {short(row['title'], 150, 'Untitled work')}"
+        detail = " · ".join(filter(None, (short(row["case_number"], 42), short(date_label(row), 45),
+                                          "⚠️ Overlap" if row["overlap"] else "")))
+        lines.extend([text, detail] if detail else [text])
+        if row["kind"] == "case":
+            keyboard.append([InlineKeyboardButton(f"✅ Complete {item['id']}", callback_data=f"s13:complete:{ref}")])
         else:
-            for item in unique_tasks:
-                source_type = item[
-                    "source_type"
-                ]
+            keyboard.append([
+                InlineKeyboardButton(f"📋 Open {item['id']}", callback_data=f"taskdetails:{ref}"),
+                InlineKeyboardButton(f"✅ Complete {item['id']}", callback_data=f"completetask:{ref}"),
+            ])
+    if len(work) > 8:
+        lines.append(f"Showing 8 of {len(work)} pending items.")
+    lines.extend(["", build_staff_motivation(staff_name, work, today, phase="morning"), "", WORK_HINT])
+    return {
+        "telegram_user_id": telegram_user_id, "staff_name": staff_name, "tasks": work,
+        "overdue_count": overdue, "due_today_count": due_today,
+        "message": "\n".join(lines), "reply_markup": InlineKeyboardMarkup(keyboard) if keyboard else None,
+    }
 
-                priority_value = item[
-                    "priority"
-                ]
 
-                icon = priority_icon(
-                    priority_value
-                )
+def build_staff_morning_briefs():
+    from contextlib import closing
 
-                if (
-                    source_type
-                    == "advocate_diaries_work"
-                ):
-                    source_label = (
-                        "Advocate Diaries Work"
-                    )
-
-                elif source_type == "manual":
-                    source_label = (
-                        "Manual Task"
-                    )
-
-                else:
-                    source_label = (
-                        source_type
-                        or "Task"
-                    )
-
-                message += (
-                    f"{icon} Task #{item['id']}\n"
-                    f"📌 Source: "
-                    f"{source_label}\n"
-                )
-
-                if item["case_title"]:
-                    message += (
-                        f"⚖️ "
-                        f"{item['case_title']}\n"
-                    )
-
-                if item["case_number"]:
-                    message += (
-                        f"🔢 "
-                        f"{item['case_number']}\n"
-                    )
-
-                message += (
-                    f"📝 {item['task']}\n"
-                )
-
-                parsed_deadline = item[
-                    "parsed_deadline"
-                ]
-
-                if parsed_deadline:
-                    if (
-                        source_type
-                        == "advocate_diaries_work"
-                    ):
-                        message += (
-                            f"📅 Next Hearing: "
-                            f"{parsed_deadline.strftime('%d-%m-%Y')}\n"
-                        )
-
-                    else:
-                        message += (
-                            f"⏰ Deadline: "
-                            f"{parsed_deadline.strftime('%d-%m-%Y %I:%M %p')}\n"
-                        )
-
-                message += "\n"
-
-                keyboard_rows.append([
-                    InlineKeyboardButton(
-                        f"📋 Details #{item['id']}",
-                        callback_data=(
-                            f"taskdetails:"
-                            f"{item['id']}"
-                        )
-                    ),
-                    InlineKeyboardButton(
-                        f"✅ Complete #{item['id']}",
-                        callback_data=(
-                            f"completetask:"
-                            f"{item['id']}"
-                        )
-                    )
-                ])
-
-        message += (
-            "\n"
-            + build_staff_motivation(
-                staff_name,
-                unique_tasks,
-                today,
-                phase="morning",
-            )
-            + "\n\nUse /mytasks to view all pending tasks."
-        )
-
-        briefs.append({
-            "telegram_user_id": data[
-                "telegram_user_id"
-            ],
-            "staff_name": staff_name,
-            "tasks": unique_tasks,
-            "overdue_count": overdue_count,
-            "due_today_count": due_today_count,
-            "message": message,
-            "reply_markup": (
-                InlineKeyboardMarkup(
-                    keyboard_rows
-                )
-                if keyboard_rows
-                else None
-            )
-        })
-
-    return briefs
+    today = datetime.now(IST).date()
+    with closing(psycopg2.connect(DATABASE_URL, connect_timeout=15)) as conn:
+        conn.set_session(readonly=True)
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout = '10s'")
+            cur.execute("""
+                SELECT staff_name, telegram_user_id FROM staff_accounts
+                WHERE is_active IS TRUE AND telegram_user_id IS NOT NULL
+                ORDER BY staff_name, telegram_user_id
+            """)
+            staff = cur.fetchall()
+            rows = list_pending(cur)
+    by_owner = defaultdict(list)
+    for row in rows:
+        by_owner[str(row["assigned_to"] or "").strip().lower()].append(row)
+    return [
+        _render_staff_work_brief(name, user_id, by_owner[name.strip().lower()], today)
+        for name, user_id in staff if name and name.strip()
+    ]
 
 
 def build_staff_evening_boards():
@@ -2124,7 +1783,7 @@ def build_staff_evening_boards():
                 + build_staff_motivation(
                     brief["staff_name"], tasks, today, phase="evening"
                 )
-                + "\n\nUse /mytasks to review or complete pending work."
+                + "\n\n" + WORK_HINT
             ),
             "reply_markup": brief.get("reply_markup"),
         })

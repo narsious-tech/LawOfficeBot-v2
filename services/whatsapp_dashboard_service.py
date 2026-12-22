@@ -11,6 +11,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 
 from config import DATABASE_URL
+from services.work_queue import WORK_HINT, WHATSAPP_WORK_HINT
 
 IST = ZoneInfo("Asia/Kolkata")
 PAGE_SIZE = 8
@@ -44,13 +45,7 @@ def _staff_board(staff: dict[str, Any], evening: bool = False) -> str:
         board_name = str(board.get("staff_name") or "").strip().casefold()
         if (wanted_id and board_id == wanted_id) or (wanted_name and board_name == wanted_name):
             message = str(board.get("message") or "")
-            return message.replace(
-                "Use /mytasks to view all pending tasks.",
-                "Send MY WORK to view or complete pending work.",
-            ).replace(
-                "Use /mytasks to review or complete pending work.",
-                "Send MY WORK to review or complete pending work.",
-            )[:4000]
+            return message.replace(WORK_HINT, WHATSAPP_WORK_HINT)[:4000]
     label = "EVENING" if evening else "MORNING"
     return (
         f"{label} DASHBOARD — {staff.get('staff_name') or 'Staff'}\n\n"

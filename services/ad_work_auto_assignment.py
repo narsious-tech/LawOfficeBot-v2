@@ -14,6 +14,7 @@ from advocate_web import AdvocateWeb
 from config import DATABASE_URL
 from services.ad_work_service import fetch_works, lock_work_assignments
 from services.case_assignment_service import normalize_floor, owner_for_floor
+from services.work_queue import has_pending_case_work_match
 
 ROUTED_STAFF = {"happy", "preet"}
 
@@ -163,7 +164,8 @@ def _process_pending(cur, records, counts):
             counts["existing"] += 1
         else:
             owner = _normal(owner_for_floor(floor))
-            if owner not in ROUTED_STAFF or owner not in active:
+            if (owner not in ROUTED_STAFF or owner not in active
+                    or has_pending_case_work_match(cur, case_number, record.description)):
                 counts["review"] += 1
                 continue
             cur.execute("""

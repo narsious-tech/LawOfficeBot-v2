@@ -11,6 +11,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 
 from config import DATABASE_URL
+from services.work_queue import WORK_HINT, WHATSAPP_WORK_HINT
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_HOUR = 10
@@ -88,13 +89,7 @@ def split_whatsapp_message(message: str, limit: int = MAX_MESSAGE_LENGTH) -> lis
 
 
 def _whatsappize_brief(message: str) -> str:
-    return str(message or "").replace(
-        "Use /mytasks to view all pending tasks.",
-        "Send MY WORK to view or complete pending work.",
-    ).replace(
-        "Use /mytasks to review or complete pending work.",
-        "Send MY WORK to review or complete pending work.",
-    )
+    return str(message or "").replace(WORK_HINT, WHATSAPP_WORK_HINT)
 
 
 def _today_hearing_summary(result: dict[str, Any], limit: int = 8) -> str:

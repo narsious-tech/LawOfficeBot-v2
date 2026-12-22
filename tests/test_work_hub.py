@@ -23,7 +23,7 @@ class WorkHubTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(work_hub, "_show_pending", new_callable=AsyncMock) as display:
             await self.run_command("staff", [])
             display.assert_awaited_once_with(self.message, 10, "mine", 1)
-            for args in (["office"], ["unassigned"], ["assign", "Preet", "1"], ["1"]):
+            for args in (["office"], ["unassigned"], ["assign", "Preet", "1"], ["review"], ["staff", "Preet"], ["1"]):
                 await self.run_command("staff", args)
             self.assertEqual(display.await_count, 1)
 
@@ -40,9 +40,11 @@ class WorkHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("private chat", self.message.reply_text.await_args.args[0])
 
     async def test_one_list_uses_existing_actions_for_both_sources(self):
+        row = dict(id=51, assigned_to="Happy", deadline=None, due_at=None,
+                   source_type=None, overlap=False)
         rows = [
-            ("task", 51, "Happy", "CS/1/2026", "Draft reply", None, "NORMAL"),
-            ("case", 51, "Happy", "CS/2/2026", "Prepare papers", None, "NORMAL"),
+            dict(row, kind="task", case_number="CS/1/2026", title="Draft reply"),
+            dict(row, kind="case", case_number="CS/2/2026", title="Prepare papers"),
         ]
         with patch.object(work_hub, "_load_pending", return_value=rows):
             await work_hub._show_pending(self.message, 10, "mine", 1)
