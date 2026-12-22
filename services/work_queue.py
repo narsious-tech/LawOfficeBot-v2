@@ -28,7 +28,7 @@ WITH pending_work AS (
            LOWER(REGEXP_REPLACE(TRIM(case_number), '[[:space:]]+', '', 'g')) AS case_key,
            LOWER(REGEXP_REPLACE(TRIM(title), '[[:space:]]+', ' ', 'g')) AS title_key
     FROM pending_work
-), overlaps AS (
+), assignment_conflicts AS (
     SELECT case_key, title_key
     FROM keyed
     WHERE case_key <> '' AND title_key <> '' AND owner_key <> ''
@@ -38,7 +38,7 @@ WITH pending_work AS (
 SELECT k.kind, k.id, k.assigned_to, k.case_number, k.title,
        k.due_at, k.deadline, k.priority, k.source_type, COALESCE(c.case_title, k.case_title) AS case_title,
        (o.case_key IS NOT NULL AND COALESCE(k.owner_key, '') <> '') AS overlap
-FROM keyed k LEFT JOIN overlaps o USING (case_key, title_key)
+FROM keyed k LEFT JOIN assignment_conflicts o USING (case_key, title_key)
 LEFT JOIN LATERAL (
     SELECT MIN(NULLIF(TRIM(cases.case_title), '')) AS case_title
     FROM cases
