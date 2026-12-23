@@ -19,6 +19,7 @@ from telegram.error import BadRequest
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes
 
 from commands.schedule_status import schedule_status
+from services.winter_duty_roster import render_winter_duty_roster
 from services.access_policy import ROLE_RANK, required_level_for_command, resolve_identity
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,8 @@ ITEMS = (
 
     MenuItem("heavydates", "📊 Heavy Hearing Dates", "heavydates", "Forecast busy court dates.", "court"),
     MenuItem("judgeleave", "📄 Record Judge Leave", "judgeleave", "In the private bot chat, enter the court date and attach the original PDF. Available to Ajay, Priya, Preet and Isha.", "court", direct=False, usage="/judgeleave DD-MM-YYYY"),
+
+    MenuItem("dutyroster", "📋 Winter Duty Roster", "dutyroster", "Ludhiana urgent-duty roster for 25 December 2026 to 1 January 2027; optional date lookup.", "court", usage="/dutyroster [DD-MM-YYYY]"),
 
     # Cases and clients
     MenuItem("findcase", "🔎 Find Case", "findcase", "Search by case, party or client.", "cases", direct=False, usage="/findcase CASE_OR_PARTY"),
@@ -399,7 +402,21 @@ async def maintenance_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     )
 
 
+async def duty_roster_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_message or not update.effective_chat:
+        return
+    if update.effective_chat.type != ChatType.PRIVATE:
+        await update.effective_message.reply_text("Open /dutyroster in your private bot chat.")
+        return
+    level, _ = await asyncio.to_thread(_user_level, update.effective_user.id if update.effective_user else None)
+    if ROLE_RANK.get(level, -1) < ROLE_RANK["staff"]:
+        await update.effective_message.reply_text("The duty roster is available to linked staff.")
+        return
+    await update.effective_message.reply_text(render_winter_duty_roster(" ".join(context.args or [])))
+
+
 def register_command_centre(app) -> None:
+    app.add_handler(CommandHandler("dutyroster", duty_roster_command), group=-20)
     app.add_handler(CommandHandler(["start", "home", "office", "menu", "command"], main_menu_command), group=-20)
     app.add_handler(CommandHandler(["commands", "help"], command_directory), group=-20)
     app.add_handler(CommandHandler("admin", maintenance_command), group=-20)
