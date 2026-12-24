@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import html
+import re
+from zoneinfo import ZoneInfo
 import logging
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType, ParseMode
 from telegram.ext import CallbackQueryHandler, CommandHandler, ContextTypes, ConversationHandler, MessageHandler, filters
 
-from services.ledger_service import add_entry, cash_box_balance, check_access, ensure_ledger_schema, ledger_summary, parse_amount, soft_delete_entry
+from services.ledger_service import ADMIN_USER_ID, add_entry, cash_box_balance, check_access, ensure_ledger_schema, ledger_summary, parse_amount, soft_delete_entry
 
 WAIT_AMOUNT, WAIT_NOTE, WAIT_REFERENCE = range(3)
 logger = logging.getLogger(__name__)
@@ -348,8 +350,74 @@ def build_ledger_conversation_handler() -> ConversationHandler:
     )
 
 
+def parse_ledger_post(raw: str) -> dict:
+    fields = [part.strip() for part in raw.split("|")]
+    if len(fields) != 9:
+        raise ValueError("Expected nine fields, including a reference or a dash.")
+    source, day, kind, scope, category, amount_raw, mode, note, reference = fields
+    if not re.fullmatch(r"-[0-9]{1,20}:[1-9][0-9]{0,19}", source):
+        raise ValueError("Source must be the Telegram group ID and message ID.")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
+        raise ValueError("Use an actual transaction date in YYYY-MM-DD format.")
+    entry_date = date.fromisoformat(day)
+    if entry_date > datetime.now(ZoneInfo("Asia/Kolkata")).date():
+        raise ValueError("The transaction date cannot be in the future.")
+    kind, scope, mode = kind.upper(), scope.upper(), mode.upper()
+    if scope not in {"PROFESSIONAL", "STAFF"} or category not in CATEGORY_MAP.get((kind, scope), []):
+        raise ValueError("Select a standard office or staff category for this transaction.")
+    if mode not in PAYMENT_MODES or not 1 <= len(note) <= 750 or len(reference) > 120:
+        raise ValueError("Supply a valid payment mode and a short transaction note.")
+    if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", amount_raw):
+        raise ValueError("Use a positive INR amount without commas or currency symbols.")
+    kwargs = {
+        "entry_type": kind, "scope": scope, "category": category,
+        "amount": parse_amount(amount_raw), "description": note,
+        "payment_mode": mode, "entry_date": entry_date, "telegram_source": source,
+    }
+    if reference and reference != "-":
+        kwargs["staff_name" if scope == "STAFF" else "case_number"] = reference
+    return kwargs
+
+
+async def ledgerpost(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if (not update.effective_chat or update.effective_chat.type != ChatType.PRIVATE
+            or not update.effective_user or str(update.effective_user.id) != ADMIN_USER_ID):
+        return
+    tail = (update.effective_message.text or "").split(maxsplit=1)
+    if len(tail) == 1:
+        await update.effective_message.reply_text(
+            "Usage: /ledgerpost group_id:message_id | YYYY-MM-DD | INCOME/EXPENSE | "
+            "PROFESSIONAL/STAFF | Category | Amount | CASH/BANK/UPI/CARD | Note | Reference or -"
+        )
+        return
+    try:
+        item = parse_ledger_post(tail[1])
+    except ValueError as exc:
+        await update.effective_message.reply_text(f"Ledger entry was not saved: {exc}")
+        return
+    try:
+        entry_id = await asyncio.to_thread(
+            add_entry, actor_id=update.effective_user.id, actor_name="Ajay", **item,
+        )
+    except Exception:
+        logger.exception("Ledger intake could not confirm the save")
+        await update.effective_message.reply_text(
+            "Ledger save could not be confirmed. Retry only with the same source ID."
+        )
+        return
+    if entry_id < 0:
+        await update.effective_message.reply_text(
+            f"Already recorded as ledger entry #{-entry_id} for this source; no changes made."
+        )
+    else:
+        await update.effective_message.reply_text(
+            f"Saved ledger entry #{entry_id} for {item['entry_date']:%d-%m-%Y}."
+        )
+
+
 def register_ledger_handlers(app) -> None:
     ensure_ledger_schema()
+    app.add_handler(CommandHandler("ledgerpost", ledgerpost), group=-10)
     app.add_handler(CommandHandler("ledger", ledger), group=-10)
     app.add_handler(CommandHandler("dailyledger", ledger), group=-10)
     app.add_handler(CommandHandler("cashbox", cashbox), group=-10)
