@@ -69,6 +69,8 @@ def ensure_ledger_schema() -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_financial_ledger_case ON financial_ledger(case_number)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_financial_ledger_active ON financial_ledger(is_deleted, entry_date DESC)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_financial_ledger_payment_mode ON financial_ledger(payment_mode, entry_date DESC)")
+        cur.execute("ALTER TABLE financial_ledger ADD COLUMN IF NOT EXISTS telegram_source TEXT")
+        cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_financial_ledger_telegram_source ON financial_ledger(telegram_source)")
         conn.commit()
     finally:
         cur.close()
@@ -136,7 +138,7 @@ def add_entry(*, entry_type: str, scope: str, category: str, amount: Decimal,
               description: str, actor_id: int, actor_name: str,
               entry_date: date | None = None, case_id: int | None = None,
               case_number: str | None = None, staff_name: str | None = None,
-              payment_mode: str | None = None) -> int:
+              payment_mode: str | None = None, telegram_source: str | None = None) -> int:
     ensure_ledger_schema()
     conn = psycopg2.connect(DATABASE_URL)
     cur = conn.cursor()
@@ -145,15 +147,23 @@ def add_entry(*, entry_type: str, scope: str, category: str, amount: Decimal,
             INSERT INTO financial_ledger (
                 entry_date, entry_type, scope, category, amount, description,
                 case_id, case_number, staff_name, payment_mode,
-                created_by_telegram_id, created_by_name
-            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                created_by_telegram_id, created_by_name, telegram_source
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT (telegram_source) DO NOTHING
             RETURNING id
         """, (
             entry_date or date.today(), entry_type, scope, category, amount,
             description.strip(), case_id, case_number, staff_name, payment_mode,
-            actor_id, actor_name,
+            actor_id, actor_name, telegram_source,
         ))
-        entry_id = int(cur.fetchone()[0])
+        row = cur.fetchone()
+        if row is None:
+            cur.execute("SELECT id FROM financial_ledger WHERE telegram_source = %s", (telegram_source,))
+            row = cur.fetchone()
+            if row is None:
+                raise RuntimeError("Ledger source collision could not be resolved")
+            return -int(row[0])
+        entry_id = int(row[0])
         conn.commit()
         return entry_id
     finally:
